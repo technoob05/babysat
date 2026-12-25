@@ -14,7 +14,7 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. I was wrong. In 51 days I typed 3,067 messages, and 419 of them, 1 in 7, only told the agent to keep going. Usage limits came before 18% of those. In 60%, the agent had ended its turn and I wanted more.
+I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,545 messages, and 455 of them, about 1 in 8, only told the agent to keep going. Usage limits came before 17% of those. In 60%, the agent had ended its turn and I wanted more.
 
 Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction.
 
@@ -51,6 +51,7 @@ Try `--days 7`, change your `CLAUDE.md`, and compare a week later.
 
 - The reason is what the chat shows, not what you were thinking. An agent that ends its turn to wait for a long job also counts as "ended its turn".
 - Claude Code deletes old chats after a while, so the first day may be recent.
+- Codex packs old chats as `.zst` files. Reading them needs Python 3.14 or the `zstd` command. Without either, babysat tells you how many it skipped.
 - The chat files have no official format. An update of Claude Code or Codex can break the count. Please open an issue if a number looks wrong.
 - The advice at the end of the report is a suggestion. I have not measured how much it helps.
 

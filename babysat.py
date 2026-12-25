@@ -1,9 +1,12 @@
 import argparse
+import contextlib
 import datetime as dt
 import difflib
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from collections import Counter
@@ -20,10 +23,11 @@ NUDGES = {
 ANSWERS = {"yes", "y", "yes please", "ok", "okay", "sure", "yep", "go ahead", "do it", "go", "ok làm đi"}
 GROUPS = {"yes": "yes / ok", "y": "yes / ok", "yes please": "yes / ok", "ok": "yes / ok", "okay": "yes / ok",
           "sure": "yes / ok", "yep": "yes / ok", "try again": "try again", "retry": "try again", "again": "try again"}
-INJECTED = ("<system-reminder", "<task-notification", "<command-", "<local-command", "<environment_context", "<user_instructions",
-            "<turn_aborted", "<cross-session-message", "<bash-", "<user-prompt-submit-hook", "# AGENTS.md", "Caveat: the messages below",
-            "Base directory for this skill", "This session is being continued", "[SYSTEM NOTIFICATION")
+INJECTED = re.compile(r"<[a-z][a-z_-]*[ >]|# AGENTS.md|# Context from my IDE|# Files |Caveat: the messages below|Base directory for this skill"
+                      r"|This session is being continued|\[SYSTEM NOTIFICATION|\[Request interrupted")
+REQUEST = re.compile(r"^## My request[^\n]*\n", re.M)
 BLOCK = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction)\b.*?</\1>", re.S)
+NOISE = re.compile(r'"type":"(item_completed|token_count|token_usage_record|world_state|reasoning|turn_context)"')
 CAUSES = {
     "limit": ("you hit a usage limit", "a tool that resumes after the reset, such as unsnooze or claude-auto-retry"),
     "login": ("login or payment problem", "sign in again before a long run"),
@@ -59,8 +63,8 @@ def texts(content):
 
 
 def typed(content):
-    kept = [t for t in (BLOCK.sub("", t).strip() for t in texts(content)) if t and not t.startswith(INJECTED)]
-    return "\n".join(kept)
+    kept = [REQUEST.split(BLOCK.sub("", t))[-1].strip() for t in texts(content)]
+    return "\n".join(t for t in kept if t and not INJECTED.match(t))
 
 
 def asks(text):
@@ -73,7 +77,7 @@ def claude_cause(raw):
         return "start"
     d = json.loads(raw)
     message = d.get("message") or {}
-    content = message.get("content")
+    content = message.get("content") or []
     if d.get("type") == "user":
         return "stopped" if any(t.startswith("[Request interrupted") for t in texts(content)) else "cut"
     if d.get("isApiErrorMessage"):
@@ -112,14 +116,45 @@ def read_claude(path):
                 continue
             text = typed(content)
             if text:
-                yield d.get("timestamp", ""), text, (lambda b=before: claude_cause(b))
+                yield str(d.get("timestamp")), text, (lambda b=before: claude_cause(b))
                 before = raw
+
+
+class Packed(Exception):
+    pass
+
+
+@contextlib.contextmanager
+def opened(path):
+    if path.suffix != ".zst":
+        with open(path, encoding="utf-8", errors="replace") as f:
+            yield f
+        return
+    try:
+        from compression import zstd
+    except ImportError:
+        if not shutil.which("zstd"):
+            raise Packed
+        job = subprocess.Popen(["zstd", "-dcq", str(path)], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, encoding="utf-8", errors="replace")
+        try:
+            yield job.stdout
+            if not job.stdout.read(1) and job.wait():
+                raise OSError
+        finally:
+            job.kill()
+            job.stdout.close()
+            job.wait()
+    else:
+        with zstd.open(path, "rt", encoding="utf-8", errors="replace") as f:
+            yield f
 
 
 def read_codex(path):
     state = "start"
-    with open(path, encoding="utf-8", errors="replace") as f:
+    with opened(path) as f:
         for raw in f:
+            if NOISE.search(raw, 0, 200):
+                continue
             try:
                 d = json.loads(raw)
             except ValueError:
@@ -139,21 +174,23 @@ def read_codex(path):
             elif d.get("type") == "response_item" and kind == "message" and p.get("role") == "user":
                 text = typed(p.get("content"))
                 if text:
-                    yield d.get("timestamp", ""), text, (lambda s=state: s)
+                    yield str(d.get("timestamp")), text, (lambda s=state: s)
                     state = "cut"
 
 
 def when(stamp):
-    return dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    at = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)
 
 
 def collect(home, since=None):
     rows, seen = [], set()
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-    unread = 0
-    for agent, root, read in (("Claude Code", claude / "projects", read_claude), ("Codex", codex / "sessions", read_codex)):
-        for path in sorted(root.rglob("*.jsonl")) if root.exists() else ():
+    unread = packed = 0
+    for agent, root, read in (("Claude Code", claude / "projects", read_claude), ("Codex", codex / "sessions", read_codex),
+                              ("Codex", codex / "archived_sessions", read_codex)):
+        for path in sorted(p for p in root.rglob("*.jsonl*") if p.suffix in (".jsonl", ".zst")) if root.exists() else ():
             if "subagents" in path.parts:
                 continue
             try:
@@ -169,9 +206,11 @@ def collect(home, since=None):
                     why = cause() if label else None
                     if why == "asked" and normal(text) in ANSWERS:
                         label = why = None
-                    rows.append({"at": at, "agent": agent, "session": path.stem[-36:], "text": normal(text), "nudge": label,
+                    rows.append({"at": at, "agent": agent, "session": path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
                                  "cause": why})
-            except (OSError, ValueError, TypeError, AttributeError):
+            except Packed:
+                packed += 1
+            except (OSError, ValueError, TypeError, AttributeError, EOFError):
                 unread += 1
     rows.sort(key=lambda r: r["at"])
     kept, last = [], {}
@@ -181,7 +220,7 @@ def collect(home, since=None):
         if r["nudge"] and previous and (r["at"] - previous).total_seconds() < 10:
             continue
         kept.append(r)
-    return kept, unread
+    return kept, unread, packed
 
 
 def summary(rows):
@@ -264,11 +303,13 @@ def main(argv=None):
         os.environ.pop("CODEX_HOME", None)
         with tempfile.TemporaryDirectory() as folder:
             example(Path(folder))
-            rows, unread = collect(Path(folder))
+            rows, unread, packed = collect(Path(folder))
     else:
-        rows, unread = collect(Path.home(), since)
+        rows, unread, packed = collect(Path.home(), since)
     if unread:
         print("%d chat files could not be read to the end" % unread, file=sys.stderr)
+    if packed:
+        print("%d compressed Codex chats were skipped. Install zstd or use Python 3.14 to count them." % packed, file=sys.stderr)
     if not rows:
         print("No Claude Code or Codex chats found here. Try: babysat --demo", file=sys.stderr)
         return 1

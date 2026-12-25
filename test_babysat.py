@@ -2,6 +2,8 @@ import datetime as dt
 import io
 import json
 import os
+import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -87,6 +89,11 @@ class Reading(Base):
                          user("<system-reminder>continue</system-reminder>", 5), user("<task-notification>x", 6), "{broken")
         self.assertEqual([r["text"] for r in rows], ["hello"])
 
+    def test_machine_tags_and_editor_context(self):
+        rows = self.rows(user("<subagent_notification>\ncontinue", 0), user("# Context from my IDE setup:\nx", 1),
+                         user("# Context from my IDE setup:\nx\n## My request for Codex:\ncontinue", 2), user("<3 thanks", 3))
+        self.assertEqual([r["text"] for r in rows], ["continue", "3 thanks"])
+
     def test_subagent_files_are_skipped(self):
         self.assertEqual(self.rows(user("continue", 0), root=".claude/projects/p/s/subagents"), [])
 
@@ -96,6 +103,41 @@ class Reading(Base):
 
     def test_same_nudge_within_ten_seconds_counts_once(self):
         self.assertEqual(len(self.rows(user("continue", 0), user("continue", 0.1), user("continue", 1))), 2)
+
+    def test_odd_lines_do_not_stop_the_count(self):
+        naive = user("continue", 3)
+        naive["timestamp"] = "2026-12-01T00:03:00"
+        rows = self.rows(user("a", 0), {"type": "assistant", "message": {"content": None}}, user("continue", 1), user("b", 2), naive,
+                         {**user("x", 4), "timestamp": None}, '["\\"type\\":\\"user\\""]', user("c", 5))
+        self.assertEqual([r["text"] for r in rows], ["a", "continue", "b", "continue", "c"])
+
+    def test_compressed_codex_chats(self):
+        line = json.dumps({"type": "response_item", "timestamp": user("", 0)["timestamp"],
+                           "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "continue"}]}})
+        folder = self.home / ".codex/sessions"
+        folder.mkdir(parents=True)
+        (folder / "a.jsonl").write_text(line, encoding="utf-8")
+        try:
+            from compression import zstd
+        except ImportError:
+            if not shutil.which("zstd"):
+                (folder / "a.jsonl").rename(folder / "a.jsonl.zst")
+                self.assertEqual(babysat.collect(self.home), ([], 0, 1))
+                return
+            subprocess.run(["zstd", "-q", "--rm", str(folder / "a.jsonl")], check=True)
+        else:
+            (folder / "a.jsonl.zst").write_bytes(zstd.compress(line.encode()))
+            (folder / "a.jsonl").unlink()
+        self.assertEqual([r["nudge"] for r in babysat.collect(self.home)[0]], ["continue"])
+
+    @unittest.skipUnless(shutil.which("zstd"), "needs zstd")
+    def test_large_compressed_subagent_chat_is_left_early(self):
+        folder = self.home / ".codex/sessions"
+        folder.mkdir(parents=True)
+        head = json.dumps({"type": "session_meta", "payload": {"thread_source": "subagent"}})
+        (folder / "a.jsonl").write_text(head + "\n" + "\n".join(str(i) * 9 for i in range(200000)), encoding="utf-8")
+        subprocess.run(["zstd", "-q", "--rm", str(folder / "a.jsonl")], check=True)
+        self.assertEqual(babysat.collect(self.home), ([], 0, 0))
 
     def test_codex(self):
         def item(role, text, minute):
