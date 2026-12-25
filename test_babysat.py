@@ -397,6 +397,34 @@ class ThirdReview(Base):
             self.run_main("--demo", "--days", "7")
 
 
+class OtherComputer(Base):
+    codex = SecondReview.codex
+
+    def imported(self, at, *minutes):
+        self.write([user("start the work", 0), reply(), user("continue", 5)])
+        chat = "00000000-1111-2222-3333-444444444444"
+        lines = [{"type": "response_item", "timestamp": user("", m)["timestamp"], "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": w}]}} for m, w in minutes]
+        self.write(lines, name="rollout-2026-12-01T00-00-00-%s.jsonl" % chat, root=".codex/sessions/2026")
+        self.write([json.dumps({"records": [{"imported_thread_id": chat, "imported_at": at}]})], name="external_agent_session_imports.json", root=".codex")
+        return babysat.collect(self.home)[0]
+
+    def test_chats_copied_into_codex_count_once(self):
+        at = int((CLOCK + dt.timedelta(minutes=90)).timestamp())
+        rows = self.imported(at, (90, "start the work"), (90, "continue"), (95, "go on"))
+        self.assertEqual([(r["agent"], r["text"]) for r in rows], [("Claude Code", "start the work"), ("Claude Code", "continue"), ("Codex", "go on")])
+
+    def test_a_strange_import_list_is_ignored(self):
+        for bad in ("[]", "{", '{"records": [1, {"imported_thread_id": 3}]}', '{"records": null}'):
+            self.write([bad], name="external_agent_session_imports.json", root=".codex")
+            self.assertEqual(len(self.codex()), 2, bad)
+
+    def test_setup_messages_do_not_hide_the_wait(self):
+        def setup(role, text):
+            return {"type": "response_item", "timestamp": user("", 5)["timestamp"], "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+        for note in (setup("developer", "rules"), setup("user", "<environment_context>x</environment_context>")):
+            self.assertEqual(self.codex(note)[-1]["still"], 4)
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()

@@ -14,7 +14,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.6.1"
+VERSION = "0.6.2"
 NUDGES = {
     "continue", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
     "next", "try again", "retry", "again", "do it", "go", "yes", "y", "ok", "oke", "okay", "sure", "yep",
@@ -262,7 +262,8 @@ def read_codex(path):
                 if text:
                     yield str(d.get("timestamp")), text, (lambda s=state: s), (lambda t=moved: t)
                     state = "cut"
-            if (d.get("type") == "response_item" or kind in ("error", "turn_aborted")) and d.get("timestamp"):
+            setup = p.get("role") in ("developer", "system") or p.get("role") == "user" and not typed(p.get("content"))
+            if (d.get("type") == "response_item" and not setup or kind in ("error", "turn_aborted")) and d.get("timestamp"):
                 moved = str(d["timestamp"])
 
 
@@ -337,11 +338,20 @@ def chats(root, locked):
         yield from (Path(folder, name) for name in sorted(names) if ".jsonl" in name and name.endswith((".jsonl", ".zst")))
 
 
+def imports(codex):
+    try:
+        records = json.loads((codex / "external_agent_session_imports.json").read_text(encoding="utf-8"))["records"]
+        return {r["imported_thread_id"]: r["imported_at"] for r in records if isinstance(r, dict) and isinstance(r.get("imported_at"), (int, float))}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+
+
 def collect(home, since=None):
     rows, seen, locked = [], set(), []
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     unread = packed = 0
+    copied = imports(codex)
     files, understood = Counter(), Counter()
     for agent, root, read in (("Claude Code", claude / "projects", read_claude), ("Codex", codex / "sessions", read_codex),
                               ("Codex", codex / "archived_sessions", read_codex)):
@@ -349,6 +359,7 @@ def collect(home, since=None):
             if "subagents" in path.parts:
                 continue
             files[agent] += 1
+            chat = path.name.split(".jsonl")[0][-36:]
             try:
                 for stamp, text, cause, before in read(path):
                     try:
@@ -356,14 +367,14 @@ def collect(home, since=None):
                     except ValueError:
                         continue
                     understood[agent] += 1
-                    if (agent, stamp, text) in seen or since and at < since:
+                    if agent == "Codex" and at.timestamp() <= copied.get(chat, 0) + 5 or (agent, stamp, text) in seen or since and at < since:
                         continue
                     seen.add((agent, stamp, text))
                     label = nudge(text)
                     why = cause() if label else None
                     if why == "asked" and label in ANSWERS:
                         label = why = None
-                    rows.append({"at": at, "agent": agent, "session": agent + path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
+                    rows.append({"at": at, "agent": agent, "session": agent + chat, "text": normal(text), "nudge": label,
                                  "cause": why, "still": minutes(before(), at) if label else None})
             except Packed:
                 packed += 1

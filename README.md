@@ -14,7 +14,9 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,729 messages, and 593 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 37%, the agent was waiting for a job that was still running, often on another machine. In only 19% had it ended its turn while I wanted more. Half of the time, the agent had stood still for 7 minutes or more before I came back.
+I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,304 messages, and 572 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 38%, the agent was waiting for a job that was still running, often on another machine. In only 17% had it ended its turn while I wanted more. Half of the time, the agent had stood still for 9 minutes or more before I came back.
+
+My other computer told a different story. There I mostly use Codex, and 145 of 1,792 messages were nudges. In 65% of them, the agent had been cut off in the middle of work. So count your own.
 
 Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction. An agent that waits for a job on another machine is not told when the job ends, unless it starts a check that watches for it.
 
@@ -70,6 +72,7 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 - **What a nudge is.** A message with nothing but "continue", "go on", "try again", "ok" or the same in some other languages. Misspelt "continue" counts too. Small words around it, such as "please", are ignored. "Continue with the tests" is a real request and does not count. The full list is at the top of `babysat.py`, and `--also` adds your own.
 - **An answer is not a nudge.** "Yes" after a question is left out.
 - **The same nudge sent twice** counts once: within 10 seconds in one chat, or within 2 seconds in two chats. Nobody types that fast in two windows, so those are copies.
+- **Chats that Codex imported from Claude Code** count once, in Claude Code. Versions before 0.6.2 counted them twice, so my own numbers here were 593 of 3,729 at first.
 
 The rules for words and copies are proved in Lean, in `proofs/Rules.lean`: one real word is enough to make a message count as real, no real message is ever left out as a copy, and a nudge is left out only when a counted copy is next to it. The tests compare the Python code with the same rules. The proofs do not cover reading the chat files or finding the reason.
 
@@ -80,7 +83,7 @@ The rules for words and copies are proved in Lean, in `proofs/Rules.lean`: one r
 - **A server you left running** can count as a job.
 - **Old chats disappear.** Claude Code deletes them after a while. To keep a year, set `"cleanupPeriodDays": 365` in `~/.claude/settings.json`.
 - **The chat files have no official format.** If babysat finds chats but understands none of them, it says so instead of showing a zero.
-- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 4.3% to 3.0% of my messages. That may be chance, because I had only 233 messages from before. Test it with `--split`.
+- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 4.8% to 3.0% of my messages, but I had only 62 messages from before, so that shows nothing yet. Test it with `--split`.
 
 ## Privacy
 
