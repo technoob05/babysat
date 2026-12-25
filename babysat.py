@@ -12,10 +12,10 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 NUDGES = {
     "continue", "please continue", "continue please", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
-    "next", "try again", "retry", "again", "do it", "go", "yes", "y", "yes please", "ok", "okay", "sure", "yep",
+    "ok continue", "next", "try again", "retry", "again", "do it", "go", "yes", "y", "yes please", "ok", "okay", "sure", "yep",
     "tiếp", "tiếp đi", "tiếp tục", "tiếp tục đi", "làm tiếp", "làm tiếp đi", "ok làm đi",
     "continua", "continúa", "sigue", "continuar", "continuer", "weiter", "mach weiter", "продолжай", "дальше",
     "继续", "繼續", "続けて", "계속", "lanjut", "lanjutkan", "devam", "devam et",
@@ -35,9 +35,15 @@ CAUSES = {
     "stopped": ("you had stopped it yourself", "nothing to fix, this one was you"),
     "asked": ("it asked you a question", 'CLAUDE.md: "Pick a sensible default and go on. Ask only before something you cannot undo."'),
     "cut": ("it was cut off in the middle of work", "look for editor crashes, reloads and closed windows"),
+    "waiting": ("it was waiting for a job it had started", "wait for the job, or ask for one status line at each step"),
     "ended": ("it ended its turn, and you wanted more", 'CLAUDE.md: "List every item first. Do not stop until each one is done or blocked."'),
     "start": ("first message we can see in that chat", ""),
 }
+
+
+FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
+STARTED = re.compile(rb'running in background with ID: (\w+)|"backgroundTaskId":"(\w+)"|Async agent launched.{0,400}?agentId: (\w+)', re.S)
+FINISHED = re.compile(rb"<task-id>(\w+)</task-id>")
 
 
 def normal(text):
@@ -46,6 +52,8 @@ def normal(text):
 
 def nudge(text):
     words = normal(text)
+    if words not in NUDGES:
+        words = " ".join(w for w in words.split() if w not in FILLER)
     if not words or len(words) > 24:
         return None
     if words in NUDGES:
@@ -91,13 +99,16 @@ def claude_cause(raw):
 
 
 def read_claude(path):
-    before = None
+    before, jobs, wake = None, set(), False
     with open(path, "rb") as f:
         for raw in f:
             kind = b'"type":"user"' in raw, b'"type":"assistant"' in raw
             if not any(kind) or b'"isSidechain":true' in raw:
                 continue
+            if kind[0] and b"<task-id>" in raw:
+                jobs.difference_update(FINISHED.findall(raw))
             if b'"toolUseResult"' in raw:
+                jobs.update(next(filter(None, m)) for m in STARTED.findall(raw))
                 before = raw
                 continue
             try:
@@ -106,6 +117,10 @@ def read_claude(path):
                 continue
             if d.get("type") == "assistant":
                 before = raw
+                calls = (d.get("message") or {}).get("content")
+                for c in calls if isinstance(calls, list) else ():
+                    if isinstance(c, dict) and c.get("name") == "ScheduleWakeup":
+                        wake = not (c.get("input") or {}).get("stop")
             if d.get("type") != "user" or d.get("isMeta") or d.get("isCompactSummary") or d.get("entrypoint") == "sdk-cli":
                 continue
             content = (d.get("message") or {}).get("content")
@@ -116,7 +131,10 @@ def read_claude(path):
                 continue
             text = typed(content)
             if text:
-                yield str(d.get("timestamp")), text, (lambda b=before: claude_cause(b))
+                yield str(d.get("timestamp")), text, (lambda b=before, w=wake or bool(jobs): "waiting" if claude_cause(b) == "ended" and w else claude_cause(b))
+                wake = False
+                if not nudge(text):
+                    jobs.clear()
                 before = raw
 
 
@@ -131,7 +149,10 @@ def opened(path):
             yield f
         return
     try:
-        from compression import zstd
+        try:
+            from compression import zstd
+        except ImportError:
+            from backports import zstd
     except ImportError:
         if not shutil.which("zstd"):
             raise Packed
@@ -188,13 +209,16 @@ def collect(home, since=None):
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     unread = packed = 0
+    files, understood = Counter(), Counter()
     for agent, root, read in (("Claude Code", claude / "projects", read_claude), ("Codex", codex / "sessions", read_codex),
                               ("Codex", codex / "archived_sessions", read_codex)):
         for path in sorted(p for p in root.rglob("*.jsonl*") if p.suffix in (".jsonl", ".zst")) if root.exists() else ():
             if "subagents" in path.parts:
                 continue
+            files[agent] += 1
             try:
                 for stamp, text, cause in read(path):
+                    understood[agent] += 1
                     try:
                         at = when(stamp)
                     except ValueError:
@@ -212,6 +236,9 @@ def collect(home, since=None):
                 packed += 1
             except (OSError, ValueError, TypeError, AttributeError, EOFError):
                 unread += 1
+    for agent in files:
+        if files[agent] >= 5 and not understood[agent] and not packed:
+            print("Found %d %s chats but no typed message in them. The chat format may have changed: please open an issue." % (files[agent], agent), file=sys.stderr)
     rows.sort(key=lambda r: r["at"])
     kept, last = [], {}
     for r in rows:
@@ -262,10 +289,21 @@ def report(s, color=False, title=""):
         out.append("  %4s  %s" % (share(n, s["nudges"]), CAUSES[cause][0]))
     fixes = [c for c in s["causes"] if CAUSES[c][1] and c != "stopped"][:2]
     if fixes:
-        out += ["", "  " + paint("1", "What could cut it down")]
+        out += ["", "  " + paint("1", "Worth trying (--split DAY shows whether it helped)")]
         for c in fixes:
             out += ["  - " + CAUSES[c][0] + ":", "    " + CAUSES[c][1]]
     return "\n".join(out + ["", paint("2", "  Read on this computer only. This report shows none of your other messages."), ""])
+
+
+def compare(rows, day):
+    out = ["", "  Before and from %s" % day, "", "  %-46s %10s %10s" % ("", "before", "from then")]
+    halves = [summary([r for r in rows if (r["at"].astimezone().date() >= day) == late]) for late in (False, True)]
+    out.append("  %-46s %10s %10s" % ("messages you typed", *(format(h["messages"], ",") for h in halves)))
+    rate = [["%.1f%%" % (100 * n / h["messages"]) if h["messages"] else "none" for n in (h["nudges"], *(h["causes"].get(c, 0) for c in CAUSES))] for h in halves]
+    for i, name in enumerate(["all nudges"] + ["- " + CAUSES[c][0] for c in CAUSES]):
+        if {rate[0][i], rate[1][i]} - {"0.0%", "none"}:
+            out.append("  %-46s %10s %10s" % (name, rate[0][i], rate[1][i]))
+    return "\n".join(out + ["", "  Shares of all messages you typed. Other things may have changed on that day too.", ""])
 
 
 def example(home):
@@ -293,6 +331,7 @@ def example(home):
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="babysat", description="How often did you have to tell your coding agent to continue, and why?")
     ap.add_argument("--days", type=float, help="only the last N days")
+    ap.add_argument("--split", metavar="YYYY-MM-DD", type=dt.date.fromisoformat, help="compare before and from this day")
     ap.add_argument("--json", action="store_true", help="counts as JSON")
     ap.add_argument("--demo", action="store_true", help="made-up chats instead of yours")
     ap.add_argument("--version", action="version", version=VERSION)
@@ -314,9 +353,11 @@ def main(argv=None):
         print("No Claude Code or Codex chats found here. Try: babysat --demo", file=sys.stderr)
         return 1
     s = summary(rows)
+    if a.split:
+        s = {"before": summary([r for r in rows if r["at"].astimezone().date() < a.split]), "from": summary([r for r in rows if r["at"].astimezone().date() >= a.split])} if a.json else s
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, " (example data)" if a.demo else ""))
+    print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else compare(rows, a.split) if a.split else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, " (example data)" if a.demo else ""))
     return 0
 
 

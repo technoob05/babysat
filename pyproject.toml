@@ -9,6 +9,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.9"
 dynamic = ["version"]
+dependencies = ['backports.zstd; python_version >= "3.10" and python_version < "3.14"']
 
 [project.scripts]
 babysat = "babysat:main"

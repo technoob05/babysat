@@ -49,7 +49,7 @@ class Base(unittest.TestCase):
 
 class Words(unittest.TestCase):
     def test_nudges(self):
-        for text in ("continue", "Continue :", "contineu", "conitnue", "cntinue", "tiếp tục đi", "继续", "please continue"):
+        for text in ("continue", "Continue :", "contineu", "conitnue", "cntinue", "tiếp tục đi", "继续", "please continue", "continue đi nè", "ok continue please"):
             self.assertTrue(babysat.nudge(text), text)
 
     def test_real_requests_are_not_nudges(self):
@@ -77,6 +77,15 @@ class Causes(Base):
     def test_yes_to_a_question_is_an_answer_not_a_nudge(self):
         self.assertIsNone(self.rows(user("a", 0), reply("Shall I push it?"), user("yes", 5))[-1]["nudge"])
         self.assertEqual(self.rows(user("a", 0), reply("Pushed."), user("yes", 5))[-1]["nudge"], "yes / ok")
+
+    def test_waiting_for_a_job(self):
+        start = user("x", 1, toolUseResult={"backgroundTaskId": "b1"})
+        end = user("<task-notification><task-id>b1</task-id>", 2)
+        wake = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup", "input": {}}], "stop_reason": "tool_use"}}
+        self.assertEqual(self.cause(start, reply()), "waiting")
+        self.assertEqual(self.cause(start, end, reply()), "ended")
+        self.assertEqual(self.cause(wake, reply()), "waiting")
+        self.assertEqual(self.cause(start, reply(), user("new request", 3), reply()), "ended")
 
     def test_first_message(self):
         self.assertEqual(self.rows(user("continue", 0))[0]["cause"], "start")
@@ -169,6 +178,17 @@ class Report(Base):
         s = json.loads(self.run_main("--json")[1])
         self.assertEqual((s["messages"], s["nudges"], s["longest_chain"]), (4, 2, 1))
         self.assertEqual(sum(s["words"].values()), sum(s["causes"].values()))
+
+    def test_split(self):
+        self.write([user("a", 0), reply(), user("continue", 5), reply(), user("b", 3000), reply(), user("c", 3001)])
+        out = self.run_main("--split", "2026-12-02")[1]
+        self.assertRegex(out, r"all nudges +50.0% +0.0%")
+        self.assertEqual(json.loads(self.run_main("--split", "2026-12-02", "--json")[1])["from"]["nudges"], 0)
+
+    def test_unknown_format_is_reported(self):
+        for i in range(5):
+            self.write(['{"kind":"new"}'], "%d.jsonl" % i)
+        self.assertIn("format may have changed", self.run_main()[2])
 
     def test_empty_computer(self):
         code, out, err = self.run_main()
