@@ -14,7 +14,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 NUDGES = {
     "continue", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
     "next", "try again", "retry", "again", "do it", "go", "yes", "y", "ok", "oke", "okay", "sure", "yep",
@@ -49,7 +49,9 @@ CAUSES = {
 
 
 FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "coi", "á", "ạ", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
-STARTED = re.compile(rb'"backgroundTaskId":"(\w+)"|"toolUseResult":\{"taskId":"(\w+)","timeoutMs"|"status":"async_launched","agentId":"(\w+)"')
+STARTED = re.compile(rb'"backgroundTaskId": ?"(\w+)"|"toolUseResult": ?\{"taskId": ?"(\w+)", ?"timeoutMs"|"status": ?"async_launched", ?"agentId": ?"(\w+)"')
+SPOKEN = re.compile(rb'"type": ?"(?:user|assistant)"')
+SIDE = re.compile(rb'"isSidechain": ?true')
 RUNNING = re.compile(r"""
  \b(?:still|currently|now)\s+(?:running|training|queued|building|uploading|downloading|in\s+progress|in\s+the\s+queue)\b
 |\b(?:is|are)\s+(?:running|training|queued|building|in\s+progress)\b(?!\s+(?:fine|well|smoothly))
@@ -159,8 +161,7 @@ def read_claude(path):
         for raw in f:
             if b"<task-id>" in raw and b"<status>" in raw and b'"toolUseResult"' not in raw:
                 jobs.difference_update(FINISHED.findall(raw))
-            kind = b'"type":"user"' in raw, b'"type":"assistant"' in raw
-            if not any(kind) or b'"isSidechain":true' in raw:
+            if not SPOKEN.search(raw) or SIDE.search(raw):
                 continue
             if b'"toolUseResult"' in raw:
                 jobs.update(next(filter(None, m)) for m in STARTED.findall(raw))
@@ -261,26 +262,30 @@ def read_codex(path):
                 if text:
                     yield str(d.get("timestamp")), text, (lambda s=state: s), (lambda t=moved: t)
                     state = "cut"
-            if d.get("type") == "response_item" and d.get("timestamp"):
+            if (d.get("type") == "response_item" or kind in ("error", "turn_aborted")) and d.get("timestamp"):
                 moved = str(d["timestamp"])
 
 
 def will_wake(path, now):
-    jobs, wake = set(), None
+    jobs, crons, wake = set(), {}, None
     with open(path, "rb") as f:
         for raw in f:
             if b"<task-id>" in raw and b"<status>" in raw and b'"toolUseResult"' not in raw:
                 jobs.difference_update(FINISHED.findall(raw))
             if b'"toolUseResult"' in raw:
                 jobs.update(next(filter(None, m)) for m in STARTED.findall(raw))
-            if b'"name":"CronCreate"' in raw:
-                return True
-            if b'"name":"ScheduleWakeup"' in raw:
+                if b'"humanSchedule"' in raw:
+                    made = json.loads(raw)["toolUseResult"]
+                    if isinstance(made, dict) and made.get("id"):
+                        crons[made["id"]] = float("inf") if made.get("recurring") else (made.get("nextFireAt") or 0) / 1000
+            elif b"ScheduleWakeup" in raw or b"CronDelete" in raw:
                 d = json.loads(raw)
                 for c in (d.get("message") or {}).get("content") or []:
                     if isinstance(c, dict) and c.get("name") == "ScheduleWakeup":
                         wake = due(d.get("timestamp"), (c.get("input") or {}).get("delaySeconds"))
-    return bool(jobs) or wake is not None and now < wake
+                    elif isinstance(c, dict) and c.get("name") == "CronDelete":
+                        crons.pop((c.get("input") or {}).get("id"), None)
+    return bool(jobs) or any(now.timestamp() < at for at in crons.values()) or wake is not None and now < wake
 
 
 def hook(stream):
@@ -326,15 +331,21 @@ def drop_copies(rows):
     return kept
 
 
+def chats(root, locked):
+    for folder, inner, names in os.walk(root, onerror=lambda e: None if isinstance(e, FileNotFoundError) else locked.append(e)):
+        inner.sort()
+        yield from (Path(folder, name) for name in sorted(names) if ".jsonl" in name and name.endswith((".jsonl", ".zst")))
+
+
 def collect(home, since=None):
-    rows, seen = [], set()
+    rows, seen, locked = [], set(), []
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
     unread = packed = 0
     files, understood = Counter(), Counter()
     for agent, root, read in (("Claude Code", claude / "projects", read_claude), ("Codex", codex / "sessions", read_codex),
                               ("Codex", codex / "archived_sessions", read_codex)):
-        for path in sorted(p for p in root.rglob("*.jsonl*") if p.suffix in (".jsonl", ".zst")) if root.exists() else ():
+        for path in chats(root, locked):
             if "subagents" in path.parts:
                 continue
             files[agent] += 1
@@ -345,14 +356,14 @@ def collect(home, since=None):
                     except ValueError:
                         continue
                     understood[agent] += 1
-                    if (stamp, text) in seen or since and at < since:
+                    if (agent, stamp, text) in seen or since and at < since:
                         continue
-                    seen.add((stamp, text))
+                    seen.add((agent, stamp, text))
                     label = nudge(text)
                     why = cause() if label else None
                     if why == "asked" and label in ANSWERS:
                         label = why = None
-                    rows.append({"at": at, "agent": agent, "session": path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
+                    rows.append({"at": at, "agent": agent, "session": agent + path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
                                  "cause": why, "still": minutes(before(), at) if label else None})
             except Packed:
                 packed += 1
@@ -362,7 +373,7 @@ def collect(home, since=None):
         if files[agent] >= 2 and not understood[agent] and not (agent == "Codex" and packed):
             print("Found %d %s chats but no typed message in them. The chat format may have changed: please open an issue." % (files[agent], agent), file=sys.stderr)
     rows.sort(key=lambda r: r["at"])
-    return drop_copies(rows), unread, packed
+    return drop_copies(rows), unread + len(locked), packed
 
 
 def summary(rows):
@@ -481,6 +492,8 @@ def main(argv=None):
     ap.add_argument("--demo", action="store_true", help="made-up chats instead of yours")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args(argv)
+    if a.demo and a.days:
+        ap.error("--days does not work with --demo, its dates are fixed")
     if a.hook:
         print(hook(sys.stdin) or "", end="")
         return 0
@@ -506,7 +519,7 @@ def run(a):
     else:
         rows, unread, packed = collect(Path.home(), since)
     if unread:
-        print("%d chat files could not be read to the end" % unread, file=sys.stderr)
+        print("%d chat files or folders could not be read to the end" % unread, file=sys.stderr)
     if packed:
         print("%d compressed Codex chats were skipped. Install zstd or use Python 3.14 to count them." % packed, file=sys.stderr)
     if not rows:

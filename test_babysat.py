@@ -337,6 +337,66 @@ class SameAsTheProofs(unittest.TestCase):
         self.assertEqual(len(babysat.drop_copies(rows)), 5)
 
 
+class ThirdReview(Base):
+    run_main = lambda self, *args: Report.run_main(self, *args)
+
+    @unittest.skipIf(os.name == "nt" or getattr(os, "geteuid", lambda: 1)() == 0, "needs file permissions")
+    def test_locked_folder_does_not_show_its_path(self):
+        self.write([user("a", 0)])
+        self.write([user("b", 1)], root=".claude/projects/SECRET")
+        locked = self.home / ".claude/projects/SECRET"
+        for folder, code in ((locked, 0), (self.home / ".claude", 1)):
+            folder.chmod(0)
+            try:
+                got = self.run_main()
+            finally:
+                folder.chmod(0o700)
+            self.assertEqual(got[0], code)
+            self.assertIn("could not be read", got[2])
+            self.assertNotIn(str(self.home), got[2])
+            self.assertNotIn("SECRET", got[2])
+
+    def test_only_a_live_schedule_keeps_the_hook_quiet(self):
+        def call(name, **given):
+            return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": given}], "stop_reason": "tool_use"}}
+
+        def made(**more):
+            return user("x", 1, toolUseResult={"id": "c1", "humanSchedule": "x", "recurring": False, "nextFireAt": 0, **more})
+        create = call("CronCreate", cron="7 * * * *", prompt="look")
+        later = dt.datetime.now(dt.timezone.utc).timestamp() * 1000 + 60000
+        ask = lambda *lines: Hook.ask(self, user("a", 0), *lines)
+        self.assertIsNotNone(ask(create, user("x", 1, toolUseResult="Error: bad cron")))
+        self.assertIsNone(ask(create, made(nextFireAt=later)))
+        self.assertIsNone(ask(create, made(recurring=True)))
+        self.assertIsNotNone(ask(create, made()))
+        self.assertIsNotNone(ask(create, made(recurring=True), call("CronDelete", id="c1")))
+
+    def test_two_agents_do_not_share_a_chat(self):
+        def codex(text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"], "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        self.write([user("build it", 0), user("continue", 1)])
+        self.write([codex("build it", 0), codex("continue", 1.1)], root=".codex/sessions")
+        s = json.loads(self.run_main("--json")[1])
+        self.assertEqual((s["messages"], s["sessions"], s["nudges"]), (4, 2, 2))
+
+    def test_spaces_in_the_json(self):
+        lines = [user("a", 0), user("b", 1, isSidechain=True), user("x", 1, toolUseResult={"backgroundTaskId": "b1"}), reply(), user("continue", 5)]
+        self.write([json.dumps(x) for x in lines])
+        rows = babysat.collect(self.home)[0]
+        self.assertEqual([(r["text"], r["cause"]) for r in rows], [("a", None), ("continue", "waiting")])
+
+    def test_time_since_a_codex_error(self):
+        def item(text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"], "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        for payload in ({"type": "error", "message": "stream failed"}, {"type": "turn_aborted"}):
+            event = {"type": "event_msg", "timestamp": user("", 59)["timestamp"], "payload": payload}
+            self.assertEqual(self.rows(item("a", 0), event, item("continue", 60), root=".codex/sessions")[-1]["still"], 1)
+
+    def test_demo_refuses_days(self):
+        with self.assertRaises(SystemExit):
+            self.run_main("--demo", "--days", "7")
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
