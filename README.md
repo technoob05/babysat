@@ -12,6 +12,9 @@ The count needs no account, no model and no network. One Python file, plus one s
 
 The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
+<p align="center"><a href="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/babysat-film.mp4"><img src="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/film.jpg" alt="Film: a baby robot behind a wall of keys that say continue, 572 times in 68 days" width="640"></a><br>
+<b><a href="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/babysat-film.mp4">Watch the 100 second film</a></b>, with sound. <a href="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/babysat-film-vi.mp4">Vietnamese</a>. Vertical: <a href="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/babysat-short.mp4">English</a>, <a href="https://cdn.jsdelivr.net/gh/technoob05/babysat@media/babysat-short-vi.mp4">Vietnamese</a>.</p>
+
 ## Why I made it
 
 I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,304 messages, and 572 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 38%, the agent was waiting for a job that was still running, often on another machine. In only 17% had it ended its turn while I wanted more. Half of the time, the agent had stood still for 9 minutes or more before I came back.
