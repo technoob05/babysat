@@ -13,7 +13,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 NUDGES = {
     "continue", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
     "next", "try again", "retry", "again", "do it", "go", "yes", "y", "ok", "oke", "okay", "sure", "yep",
@@ -37,7 +37,7 @@ CAUSES = {
     "stopped": ("you had stopped it yourself", "nothing to fix, this one was you"),
     "asked": ("it asked you a question", 'CLAUDE.md: "Pick a sensible default and go on. Ask only before something you cannot undo."'),
     "cut": ("it was cut off in the middle of work", "look for editor crashes, reloads and closed windows"),
-    "waiting": ("a job it had started was still open", "wait for the job, or ask for one status line at each step"),
+    "waiting": ("it was waiting for a job that was still running", 'CLAUDE.md: "When a job runs elsewhere, start a background check that ends when the job does."'),
     "ended": ("it ended its turn, and you wanted more", 'CLAUDE.md: "List every item first. Do not stop until each one is done or blocked."'),
     "start": ("first message we can see in that chat", ""),
 }
@@ -45,6 +45,18 @@ CAUSES = {
 
 FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "coi", "á", "ạ", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
 STARTED = re.compile(rb'"backgroundTaskId":"(\w+)"|"toolUseResult":\{"taskId":"(\w+)","timeoutMs"|"status":"async_launched","agentId":"(\w+)"')
+RUNNING = re.compile(r"""
+ \b(?:still|currently|now)\s+(?:running|training|queued|building|uploading|downloading|in\s+progress|in\s+the\s+queue)\b
+|\b(?:is|are)\s+(?:running|training|queued|building|in\s+progress)\b(?!\s+(?:fine|well|smoothly))
+|\bwaiting\s+(?:for|on)\s+(?!you\b|your\b)(?:[\w`'./-]+\s+){0,6}?(?:to\s+(?:finish|complete|end|start)|jobs?|runs?|kernels?|build|ci|results?|agents?|queue)\b
+|\bi(?:'|’)?(?:ll|\s+will)\s+(?:\w+\s+){1,8}?(?:when|once|as\s+soon\s+as|after)\s+(?!you\b)(?:[\w`'./-]+\s+){1,8}?(?:finish(?:es)?|completes?|ends?|lands?|done|ready|in|back|reports?)\b
+|\b(?:when|once|as\s+soon\s+as)\s+(?!you\b)(?:[\w`'./-]+\s+){1,8}?(?:finish(?:es)?|completes?|ends?|lands?|done|ready|reports?),?\s+i(?:'|’)?(?:ll|\s+will)\b
+|(?<!không\s)(?<!không\scòn\s)(?:đang|vẫn)\s+(?:\w+\s+){0,2}?(?:chạy|xếp\s+hàng|train|huấn\s+luyện|theo\s+dõi)\b
+|(?:đang|vẫn)\s+chờ\s+(?=\w)(?!bạn|anh|em|chị|minh|người|phép|duyệt)
+|\btự\s+(?:động\s+)?(?:báo|gọi)\b
+|\b(?:khi|lúc)\s+[^.\n]{1,70}?(?:xong|kết\s+quả|về)\b[^.\n]{0,25}?\b(?:mình|tôi|em|hệ\s+thống)\b
+""",re.I | re.X)
+NEGATED = re.compile(r"(?:\b(?:no|nothing|none|not|never|neither|không|chưa|hết)\b|n['’]t\b)[^.!?\n]*$", re.I)
 FINISHED = re.compile(rb"<task-id>(\w+)</task-id>")
 
 
@@ -98,6 +110,14 @@ def asks(text):
     return any(re.search(r"[?？](?=[\s)*_\"”']|$)", x) for x in lines[-3:])
 
 
+def ending(text):
+    if asks(text):
+        return "asked"
+    words = "\n".join(x for x in unicodedata.normalize("NFC", text).splitlines() if not x.lstrip().startswith("|"))
+    words = words[-700:]
+    return "waiting" if any(not NEGATED.search(words[max(0, m.start() - 30):m.start()]) for m in RUNNING.finditer(words)) else "ended"
+
+
 def claude_cause(raw):
     if raw is None:
         return "start"
@@ -118,7 +138,7 @@ def claude_cause(raw):
         return "login" if kind in ("authentication_failed", "oauth_org_not_allowed", "billing_error") else "error"
     if message.get("model") == "<synthetic>" or message.get("stop_reason") in ("tool_use", "max_tokens") or content and not texts(content) or any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content if not isinstance(content, str)):
         return "cut"
-    return "asked" if asks("\n".join(texts(content))) else "ended"
+    return ending("\n".join(texts(content)))
 
 
 def read_claude(path):
@@ -223,7 +243,7 @@ def read_codex(path):
             elif str(kind).endswith(("_call", "_call_output")):
                 state = "cut"
             elif kind == "message" and p.get("role") == "assistant":
-                state = "asked" if asks("\n".join(texts(p.get("content")))) else "ended"
+                state = ending("\n".join(texts(p.get("content"))))
             elif d.get("type") == "response_item" and kind == "message" and p.get("role") == "user":
                 text = typed(p.get("content"))
                 if text:
@@ -351,7 +371,7 @@ def example(home):
     folder = home / ".claude" / "projects" / "example"
     folder.mkdir(parents=True)
     start, n = dt.datetime(2026, 12, 1, 9, tzinfo=dt.timezone.utc), 0
-    plan = ["work"] * 38 + ["ended"] * 4 + ["limit"] * 3 + ["asked"] * 2 + ["cut"]
+    plan = ["work"] * 38 + ["waiting"] * 4 + ["limit"] * 3 + ["ended"] * 2 + ["cut"]
     for chat in range(4):
         lines = []
         for step in range(48):
@@ -359,8 +379,8 @@ def example(home):
             reply = {"type": "assistant", "message": {"content": [{"type": "text", "text": "Part one is done."}], "stop_reason": "end_turn"}}
             if kind == "limit":
                 reply.update(isApiErrorMessage=True, error="rate_limit")
-            elif kind == "asked":
-                reply["message"]["content"][0]["text"] = "Shall I go on?"
+            elif kind == "waiting":
+                reply["message"]["content"][0]["text"] = "The job is still running."
             elif kind == "cut":
                 reply["message"] = {"content": [{"type": "tool_use", "name": "Bash"}], "stop_reason": "tool_use"}
             n += 1

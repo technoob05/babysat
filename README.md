@@ -14,16 +14,16 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,722 messages, and 591 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 42%, the agent had ended its turn and I wanted more. In 15%, a job it had started was still open, so I may not have needed to type at all.
+I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,724 messages, and 591 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 37%, the agent was waiting for a job that was still running, often on another machine. In only 19% had it ended its turn while I wanted more.
 
-Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction.
+Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction. An agent that waits for a job on another machine is not told when the job ends, unless it starts a check that watches for it.
 
 ## What it tells you
 
 | It says | What the chat shows just before your message |
 |---|---|
 | it ended its turn, and you wanted more | a normal end of the answer |
-| a job it had started was still open | a background job with no finish notice yet, or a wake-up it had set |
+| it was waiting for a job that was still running | a background job with no finish notice, a wake-up it had set, or its own last words, such as "the job is still running" |
 | you hit a usage limit | the limit message |
 | it asked you a question | a question in the last lines |
 | it was cut off in the middle of work | an unfinished step, for example after an editor crash |
@@ -52,10 +52,12 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 
 ## Limits
 
-- **The reason is what the chat shows, not what you were thinking.** Open jobs are seen in Claude Code only. A job on another machine is not seen either, so some waiting still counts as "ended its turn". A server you left running can count as an open job.
+- **The reason is what the chat shows, not what you were thinking.**
+- **Waiting is partly read from the agent's words.** This is how jobs on Kaggle, Slurm or a CI server are seen, in Claude Code and Codex. It works in English and Vietnamese. I labelled 30 of my own chats by hand before running the rule on them, mostly Vietnamese ones: it found 14 of the 15 replies that were waiting, and was wrong once. (One of my labels was a mistake, which I corrected after the run.) In other languages such a wait counts as "ended its turn".
+- **A server you left running** can count as a job.
 - **Old chats disappear.** Claude Code deletes them after a while. To keep a year, set `"cleanupPeriodDays": 365` in `~/.claude/settings.json`.
 - **The chat files have no official format.** If babysat finds chats but understands none of them, it says so instead of showing a zero.
-- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 5.6% to 6.8% of my messages. That is no clear change, because I had only 233 messages from before. Test it with `--split`.
+- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 4.3% to 3.0% of my messages. That may be chance, because I had only 233 messages from before. Test it with `--split`.
 
 ## Privacy
 

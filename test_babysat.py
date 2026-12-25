@@ -257,6 +257,26 @@ class SecondReview(Base):
         self.assertIn("format may have changed", err.getvalue())
 
 
+class SaysItIsWaiting(Base):
+    def test_waiting_words(self):
+        for text in ("The Kaggle kernel is still running.", "I'll report back when the job finishes.", "Once the build is done, I'll run the tests.",
+                     "Waiting for the Slurm job to finish.", "Kernel vẫn đang chạy, xong thì hệ thống tự gọi tôi lại.", "Training is in progress on Modal."):
+            self.assertEqual(self.cause(reply(text)), "waiting", text)
+
+    def test_finished_words(self):
+        for text in ("All tests pass and the fix is pushed.", "The server is running fine now.", "I'm waiting for your decision.", "I will add tests next.",
+                     "When you are ready, I'll push it.", "Không còn kernel nào đang chạy.", "Nothing is still running.", "Reload it when no agent is running.", "The job isn't still running.", "Mình đang chờ bạn quyết.", "| job | still running |",
+                     "The loop stops when the queue is empty."):
+            self.assertEqual(self.cause(reply(text)), "ended", text)
+
+    def test_codex_says_it_too(self):
+        def item(role, text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"],
+                    "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+        rows = self.rows(item("user", "a", 0), item("assistant", "The job is still running.", 1), item("user", "continue", 5), root=".codex/sessions")
+        self.assertEqual(rows[-1]["cause"], "waiting")
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
