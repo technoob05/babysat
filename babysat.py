@@ -3,6 +3,7 @@ import contextlib
 import datetime as dt
 import difflib
 import json
+import statistics
 import os
 import re
 import shutil
@@ -13,7 +14,7 @@ import unicodedata
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 NUDGES = {
     "continue", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
     "next", "try again", "retry", "again", "do it", "go", "yes", "y", "ok", "oke", "okay", "sure", "yep",
@@ -29,6 +30,10 @@ INJECTED = re.compile(r"<(?:system|task|command|local-command|environment|user|t
                       r"|This session is being continued|\[SYSTEM NOTIFICATION|\[Request interrupted", re.S)
 REQUEST = re.compile(r"^## My request[^\n]*\n", re.M)
 BLOCK = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction)\b.*?</\1>", re.S)
+WAKE_UP = ("You said a job is still running, but nothing in this chat will wake you when it ends. If you can check that job with a command, "
+           "start one background command that checks it at a sensible interval and exits when the job ends or fails, with a time limit. "
+           "If you cannot, or no job is running, say so in one line and stop.")
+INSTALL = "uvx --from git+https://github.com/technoob05/babysat babysat"
 NOISE = re.compile(r'"type":"(item_completed|token_count|token_usage_record|world_state|reasoning|turn_context)"')
 CAUSES = {
     "limit": ("you hit a usage limit", "a tool that resumes after the reset, such as unsnooze or claude-auto-retry"),
@@ -37,7 +42,7 @@ CAUSES = {
     "stopped": ("you had stopped it yourself", "nothing to fix, this one was you"),
     "asked": ("it asked you a question", 'CLAUDE.md: "Pick a sensible default and go on. Ask only before something you cannot undo."'),
     "cut": ("it was cut off in the middle of work", "look for editor crashes, reloads and closed windows"),
-    "waiting": ("it was waiting for a job that was still running", 'CLAUDE.md: "For a remote job, start a background check that ends when it does."'),
+    "waiting": ("it was waiting for a job that was still running", 'babysat --hook makes Claude start a check that wakes it (see the README)'),
     "ended": ("it ended its turn, and you wanted more", 'CLAUDE.md: "List every item first. Do not stop until each one is done or blocked."'),
     "start": ("first message we can see in that chat", ""),
 }
@@ -118,6 +123,13 @@ def ending(text):
     return "waiting" if any(not NEGATED.search(words[max(0, m.start() - 30):m.start()]) for m in RUNNING.finditer(words)) else "ended"
 
 
+def stamp_of(raw):
+    try:
+        return str(json.loads(raw).get("timestamp"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def claude_cause(raw):
     if raw is None:
         return "start"
@@ -174,7 +186,7 @@ def read_claude(path):
                 continue
             text = typed(content)
             if text:
-                yield str(d.get("timestamp")), text, (lambda b=before, w=bool(jobs) or wake is not None and when(str(d.get("timestamp"))) < wake: "waiting" if claude_cause(b) == "ended" and w else claude_cause(b))
+                yield str(d.get("timestamp")), text, (lambda b=before, w=bool(jobs) or wake is not None and when(str(d.get("timestamp"))) < wake: "waiting" if claude_cause(b) == "ended" and w else claude_cause(b)), (lambda b=before: stamp_of(b))
                 wake = None
                 if not nudge(text):
                     jobs.clear()
@@ -223,7 +235,7 @@ def codex_error(words):
 
 
 def read_codex(path):
-    state = "start"
+    state, moved = "start", None
     with opened(path) as f:
         for raw in f:
             if NOISE.search(raw, 0, 200):
@@ -247,8 +259,40 @@ def read_codex(path):
             elif d.get("type") == "response_item" and kind == "message" and p.get("role") == "user":
                 text = typed(p.get("content"))
                 if text:
-                    yield str(d.get("timestamp")), text, (lambda s=state: s)
+                    yield str(d.get("timestamp")), text, (lambda s=state: s), (lambda t=moved: t)
                     state = "cut"
+            if d.get("type") == "response_item" and d.get("timestamp"):
+                moved = str(d["timestamp"])
+
+
+def will_wake(path, now):
+    jobs, wake = set(), None
+    with open(path, "rb") as f:
+        for raw in f:
+            if b"<task-id>" in raw and b"<status>" in raw and b'"toolUseResult"' not in raw:
+                jobs.difference_update(FINISHED.findall(raw))
+            if b'"toolUseResult"' in raw:
+                jobs.update(next(filter(None, m)) for m in STARTED.findall(raw))
+            if b'"name":"CronCreate"' in raw:
+                return True
+            if b'"name":"ScheduleWakeup"' in raw:
+                d = json.loads(raw)
+                for c in (d.get("message") or {}).get("content") or []:
+                    if isinstance(c, dict) and c.get("name") == "ScheduleWakeup":
+                        wake = due(d.get("timestamp"), (c.get("input") or {}).get("delaySeconds"))
+    return bool(jobs) or wake is not None and now < wake
+
+
+def hook(stream):
+    try:
+        d = json.load(stream)
+        if d.get("stop_hook_active") or ending(d.get("last_assistant_message") or "") != "waiting":
+            return None
+        if d["background_tasks"] or d.get("session_crons") if "background_tasks" in d else will_wake(d["transcript_path"], dt.datetime.now(dt.timezone.utc)):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return json.dumps({"decision": "block", "reason": WAKE_UP})
 
 
 def due(stamp, seconds):
@@ -258,9 +302,28 @@ def due(stamp, seconds):
         return None
 
 
+def minutes(before, at):
+    try:
+        gap = (at - when(before)).total_seconds() / 60
+    except (AttributeError, TypeError, ValueError):
+        return None
+    return gap if gap >= 0 else None
+
+
 def when(stamp):
     at = dt.datetime.fromisoformat(stamp.replace("Z", "+00:00"))
     return at if at.tzinfo else at.replace(tzinfo=dt.timezone.utc)
+
+
+def drop_copies(rows):
+    kept, last = [], {}
+    for r in rows:
+        same, anywhere = last.get((r["session"], r["text"])), last.get(r["text"])
+        if r["nudge"] and (same and (r["at"] - same).total_seconds() < 10 or anywhere and (r["at"] - anywhere).total_seconds() < 2):
+            continue
+        last[r["session"], r["text"]] = last[r["text"]] = r["at"]
+        kept.append(r)
+    return kept
 
 
 def collect(home, since=None):
@@ -276,7 +339,7 @@ def collect(home, since=None):
                 continue
             files[agent] += 1
             try:
-                for stamp, text, cause in read(path):
+                for stamp, text, cause, before in read(path):
                     try:
                         at = when(stamp)
                     except ValueError:
@@ -290,7 +353,7 @@ def collect(home, since=None):
                     if why == "asked" and label in ANSWERS:
                         label = why = None
                     rows.append({"at": at, "agent": agent, "session": path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
-                                 "cause": why})
+                                 "cause": why, "still": minutes(before(), at) if label else None})
             except Packed:
                 packed += 1
             except (OSError, ValueError, TypeError, AttributeError, EOFError):
@@ -299,25 +362,20 @@ def collect(home, since=None):
         if files[agent] >= 2 and not understood[agent] and not (agent == "Codex" and packed):
             print("Found %d %s chats but no typed message in them. The chat format may have changed: please open an issue." % (files[agent], agent), file=sys.stderr)
     rows.sort(key=lambda r: r["at"])
-    kept, last = [], {}
-    for r in rows:
-        same, anywhere = last.get((r["session"], r["text"])), last.get(r["text"])
-        last[r["session"], r["text"]] = last[r["text"]] = r["at"]
-        if r["nudge"] and (same and (r["at"] - same).total_seconds() < 10 or anywhere and (r["at"] - anywhere).total_seconds() < 2):
-            continue
-        kept.append(r)
-    return kept, unread, packed
+    return drop_copies(rows), unread, packed
 
 
 def summary(rows):
     nudges = [r for r in rows if r["nudge"]]
     streak, best = Counter(), 0
+    still = [r["still"] for r in nudges if r["still"] is not None]
     for r in rows:
         streak[r["session"]] = streak[r["session"]] + 1 if r["nudge"] else 0
         best = max(best, streak[r["session"]])
     return {
         "messages": len(rows), "sessions": len({r["session"] for r in rows}), "nudges": len(nudges), "longest_chain": best,
         "first_day": str(rows[0]["at"].astimezone().date()) if rows else None, "last_day": str(rows[-1]["at"].astimezone().date()) if rows else None,
+        "median_minutes_still": round(statistics.median(still), 1) if still else None,
         "agents": dict(Counter(r["agent"] for r in rows)), "words": dict(Counter(r["nudge"] for r in nudges).most_common()),
         "causes": dict(Counter(r["cause"] for r in nudges).most_common()),
     }
@@ -325,6 +383,22 @@ def summary(rows):
 
 def share(part, whole):
     return "%d%%" % round(100 * part / whole) if part * 100 >= whole or not part else "<1%"
+
+
+def stood_still(m):
+    if m is None or m < 1:
+        return []
+    length = "%d minutes" % round(m) if round(m) != 1 else "1 minute"
+    return ["  Half of the time, the agent had stood still for %s or more." % (length if m < 120 else "%d hours" % round(m / 60))]
+
+
+def share_text(s):
+    if not s["nudges"]:
+        return "I never had to tell my coding agent to continue. What is your number?\n" + INSTALL
+    ratio = round(s["messages"] / s["nudges"])
+    cause, n = next(iter(s["causes"].items()))
+    first = "1 in %d of my messages to my coding agent" % ratio if s["messages"] / s["nudges"] >= 1.5 else "Most of my messages to my coding agent"
+    return "%s only told it to keep going.\nMost common reason: %s (%s).\nWhat is your number?\n%s" % (first, CAUSES[cause][0], share(n, s["nudges"]), INSTALL)
 
 
 def report(s, color=False, title=""):
@@ -338,7 +412,7 @@ def report(s, color=False, title=""):
     ratio = s["messages"] / s["nudges"]
     out += [paint("1;33", "  1 in %d of your messages only told the agent to keep going." % round(ratio)) if ratio >= 1.5
             else paint("1;33", "  Most of your messages only told the agent to keep going."),
-            "  That is %s nudges. The longest run in one chat was %d in a row." % (format(s["nudges"], ","), s["longest_chain"]), "",
+            "  That is %s nudges. The longest run in one chat was %d in a row." % (format(s["nudges"], ","), s["longest_chain"]), *stood_still(s["median_minutes_still"]), "",
             "  " + paint("1", "What you typed")]
     top = max(s["words"].values())
     for word, n in list(s["words"].items())[:5]:
@@ -401,10 +475,15 @@ def main(argv=None):
     ap.add_argument("--days", type=days, help="only the last N days")
     ap.add_argument("--split", metavar="YYYY-MM-DD", type=dt.date.fromisoformat, help="compare before and from this day")
     ap.add_argument("--also", metavar="WORDS", action="append", default=[], help="count this phrase as a nudge too, up to 3 words")
+    ap.add_argument("--hook", action="store_true", help="for a Claude Code Stop hook: ask Claude to watch the job it is waiting for")
+    ap.add_argument("--share", action="store_true", help="a short text to post, counts only")
     ap.add_argument("--json", action="store_true", help="counts as JSON")
     ap.add_argument("--demo", action="store_true", help="made-up chats instead of yours")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args(argv)
+    if a.hook:
+        print(hook(sys.stdin) or "", end="")
+        return 0
     for extra in a.also:
         if not 1 <= len(normal(extra).split()) <= 3:
             ap.error("--also takes 1 to 3 words")
@@ -441,6 +520,9 @@ def run(a):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     title = " (example data)" if a.demo else ""
+    if a.share and not a.split:
+        print(share_text(s) + title)
+        return 0
     if a.demo:
         s["example"] = True
     print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else compare(rows, a.split, title) if a.split else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, title))

@@ -1,7 +1,9 @@
 import datetime as dt
 import io
+import itertools
 import json
 import os
+import random
 import shutil
 import subprocess
 import tempfile
@@ -277,6 +279,64 @@ class SaysItIsWaiting(Base):
         self.assertEqual(rows[-1]["cause"], "waiting")
 
 
+class Hook(Base):
+    def ask(self, *lines, last="The Kaggle kernel is still running.", **more):
+        self.write(lines or [user("a", 0)])
+        event = {"transcript_path": str(self.home / ".claude/projects/p/a.jsonl"), "last_assistant_message": last, **more}
+        return babysat.hook(io.StringIO(json.dumps(event)))
+
+    def test_asks_once_when_nothing_will_wake_it(self):
+        self.assertEqual(json.loads(self.ask())["decision"], "block")
+        self.assertIsNone(self.ask(stop_hook_active=True))
+
+    def test_stays_quiet(self):
+        started = user("x", 1, toolUseResult={"backgroundTaskId": "b1"})
+        end = user("<task-notification><task-id>b1</task-id><status>completed</status>", 2)
+        self.assertIsNone(self.ask(last="All done."))
+        self.assertIsNone(self.ask(last="The job is still running. Shall I wait?"))
+        self.assertIsNone(self.ask(started))
+        self.assertIsNotNone(self.ask(started, end))
+
+    def test_uses_the_task_list_of_claude_code(self):
+        self.assertIsNone(self.ask(background_tasks=[{"id": "b1", "status": "running"}], session_crons=[]))
+        self.assertIsNone(self.ask(background_tasks=[], session_crons=[{"id": "c1"}]))
+        self.assertIsNotNone(self.ask(user("x", 1, toolUseResult={"backgroundTaskId": "gone"}), background_tasks=[], session_crons=[]))
+
+    def test_broken_input_never_blocks(self):
+        for text in ("", "[]", "{}", '{"last_assistant_message": "The job is still running."}',
+                     '{"last_assistant_message": "The job is still running.", "transcript_path": "/none"}'):
+            self.assertIsNone(babysat.hook(io.StringIO(text)), text)
+
+
+class SameAsTheProofs(unittest.TestCase):
+    def test_words(self):
+        def built(words):
+            return not words or words[0] in babysat.FILLER and built(words[1:]) \
+                or any(" ".join(words[:n]) in babysat.NUDGES and built(words[n:]) for n in range(1, min(3, len(words)) + 1))
+        for size in range(6):
+            for words in itertools.product(("go", "on", "try", "again", "please", "tests"), repeat=size):
+                self.assertEqual(babysat.phrases(list(words)) is not None, bool(built(words)), words)
+
+    def test_copies(self):
+        def copy_of(k, r):
+            gap = (r["at"] - k["at"]).total_seconds()
+            return k["text"] == r["text"] and (k["session"] == r["session"] and gap < 10 or gap < 2)
+        dice = random.Random(1)
+        for _ in range(500):
+            times = sorted(dice.randrange(60) for _ in range(12))
+            rows = [{"at": CLOCK + dt.timedelta(seconds=t), "session": dice.choice("abc"), "text": text, "nudge": text != "real"}
+                    for t, text in zip(times, dice.choices(["continue", "go on", "real"], k=12))]
+            kept = []
+            for r in rows:
+                if not (r["nudge"] and any(copy_of(k, r) for k in kept)):
+                    kept.append(r)
+            self.assertEqual(babysat.drop_copies(rows), kept)
+
+    def test_a_long_burst_is_not_one_message(self):
+        rows = [{"at": CLOCK + dt.timedelta(seconds=9 * i), "session": "a", "text": "continue", "nudge": "continue"} for i in range(10)]
+        self.assertEqual(len(babysat.drop_copies(rows)), 5)
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -313,6 +373,20 @@ class Report(Base):
         self.write([user("a", 0), reply(), user("jatka", 5)])
         self.assertEqual(json.loads(self.run_main("--json", "--also", "Jatka")[1])["words"], {"jatka": 1})
         self.assertEqual(json.loads(self.run_main("--json")[1])["nudges"], 0)
+
+    def test_time_standing_still(self):
+        self.write([user("a", 0), {**reply(), "timestamp": user("", 10)["timestamp"]}, user("continue", 40)])
+        self.assertEqual(json.loads(self.run_main("--json")[1])["median_minutes_still"], 30)
+        self.assertIn("30 minutes or more", self.run_main()[1])
+        line = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "continue"}]}}
+        rows = self.rows({**line, "timestamp": user("", 0)["timestamp"]}, {**line, "timestamp": user("", 7)["timestamp"]}, root=".codex/sessions")
+        self.assertEqual([r["still"] for r in rows if r["agent"] == "Codex"], [None, 7])
+
+    def test_share_text(self):
+        self.write([user("SECRET", 0), reply(), user("continue", 5)], "SECRET.jsonl")
+        out = self.run_main("--share")[1]
+        self.assertIn("1 in 2 of my messages", out)
+        self.assertNotIn("SECRET", out)
 
     def test_extreme_days(self):
         self.write([user("a", 0)])

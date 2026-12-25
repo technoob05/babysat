@@ -1,12 +1,12 @@
 <img src="assets/banner.svg" alt="A baby robot in a high chair is fed a key that says continue" width="100%">
 
-**How often do you tell your coding agent to continue, and why?** babysat reads the chats that Claude Code and Codex keep on your computer and counts it.
+**How often do you tell your coding agent to continue, and why?** babysat counts it from the chats that Claude Code and Codex keep on your computer. It also fixes my most common reason: Claude waits for a job, and nothing wakes it up.
 
 ```
 uvx --from git+https://github.com/technoob05/babysat babysat
 ```
 
-No account, no model, no network. One Python file, plus one small package to read packed Codex chats on Python 3.10 to 3.13.
+The count needs no account, no model and no network. One Python file, plus one small package to read packed Codex chats on Python 3.10 to 3.13.
 
 <img src="assets/report.svg" alt="Example report" width="820">
 
@@ -14,9 +14,29 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,724 messages, and 591 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 37%, the agent was waiting for a job that was still running, often on another machine. In only 19% had it ended its turn while I wanted more.
+I thought usage limits were the reason I typed "continue" all day. Mostly, they were not. In 68 days I typed 3,729 messages, and 593 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 37%, the agent was waiting for a job that was still running, often on another machine. In only 19% had it ended its turn while I wanted more. Half of the time, the agent had stood still for 7 minutes or more before I came back.
 
 Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction. An agent that waits for a job on another machine is not told when the job ends, unless it starts a check that watches for it.
+
+## Stop it from happening
+
+Claude starts a job on Kaggle, Slurm or a CI server, says "it is still running, I will report back", and ends its turn. Nothing tells it when the job ends, so it waits for you to type "continue".
+
+The hook catches that moment. It asks Claude, once, to start a background check that ends when the job does. Claude Code then wakes Claude by itself.
+
+```
+uv tool install git+https://github.com/technoob05/babysat
+```
+
+Then add this to `~/.claude/settings.json`:
+
+```json
+{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "babysat --hook"}]}]}}
+```
+
+I tried it in one real session. Claude ended its turn with "the remote job is still running", the hook spoke up, Claude started the check, and it reported the result when the job ended. Nobody typed anything. I have not yet measured how much it saves over weeks.
+
+The hook stays quiet when a check is already running, and never asks twice in a row. It costs one extra step of the model when it speaks. It works in Claude Code only. The check runs only while Claude Code is open.
 
 ## What it tells you
 
@@ -37,6 +57,7 @@ Each reason needs a different fix. A tool that waits for the reset helps with li
 babysat --days 7    only the last week
 babysat --split 2026-12-01    compare before and from this day
 babysat --also "jatka"    count one more phrase, for example in your language
+babysat --share     a short text to post, counts only
 babysat --json      the counts as JSON
 babysat --demo      made-up chats instead of yours
 ```
@@ -50,6 +71,8 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 - **An answer is not a nudge.** "Yes" after a question is left out.
 - **The same nudge sent twice** counts once: within 10 seconds in one chat, or within 2 seconds in two chats. Nobody types that fast in two windows, so those are copies.
 
+The rules for words and copies are proved in Lean, in `proofs/Rules.lean`: one real word is enough to make a message count as real, no real message is ever left out as a copy, and a nudge is left out only when a counted copy is next to it. The tests compare the Python code with the same rules. The proofs do not cover reading the chat files or finding the reason.
+
 ## Limits
 
 - **The reason is what the chat shows, not what you were thinking.**
@@ -61,10 +84,10 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 
 ## Privacy
 
-babysat only reads. It never prints your other messages, folder names or chat names, so you can share the screenshot.
+babysat only reads, and sends nothing. The report never prints your other messages, folder names or chat names, so you can share the screenshot.
 
 ## Similar tools
 
-[retro](https://github.com/craftwork-design/retro) also counts nudges in Claude Code, and goes on to turn your corrections into rules with the help of a model. Claude Code has `/insights`, a wider report written by a model. babysat answers one question, with exact counts, for both agents.
+[unsnooze](https://github.com/saaranshM/unsnooze) and [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry) resume a chat after a usage limit. [retro](https://github.com/craftwork-design/retro) also counts nudges in Claude Code, and goes on to turn your corrections into rules with the help of a model. Claude Code has `/insights`, a wider report written by a model. babysat answers one question, with exact counts, for both agents.
 
 MIT license.
