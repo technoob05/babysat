@@ -9,22 +9,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 NUDGES = {
-    "continue", "please continue", "continue please", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
-    "ok continue", "next", "try again", "retry", "again", "do it", "go", "yes", "y", "yes please", "ok", "okay", "sure", "yep",
-    "tiếp", "tiếp đi", "tiếp tục", "tiếp tục đi", "làm tiếp", "làm tiếp đi", "ok làm đi",
+    "continue", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
+    "next", "try again", "retry", "again", "do it", "go", "yes", "y", "ok", "oke", "okay", "sure", "yep",
+    "tiếp", "tiếp đi", "tiếp tục", "tiếp tục đi", "làm tiếp", "làm tiếp đi", "làm", "làm hết", "làm đi",
     "continua", "continúa", "sigue", "continuar", "continuer", "weiter", "mach weiter", "продолжай", "дальше",
     "继续", "繼續", "続けて", "계속", "lanjut", "lanjutkan", "devam", "devam et",
 }
-ANSWERS = {"yes / ok", "go ahead", "do it", "go", "ok làm đi"}
-GROUPS = {"yes": "yes / ok", "y": "yes / ok", "yes please": "yes / ok", "ok": "yes / ok", "okay": "yes / ok",
+ANSWERS = {"yes / ok", "go ahead", "do it", "go", "làm", "làm hết", "làm đi"}
+GROUPS = {"yes": "yes / ok", "y": "yes / ok", "ok": "yes / ok", "okay": "yes / ok", "oke": "yes / ok",
           "sure": "yes / ok", "yep": "yes / ok", "try again": "try again", "retry": "try again", "again": "try again"}
-INJECTED = re.compile(r"<[a-z]+[_-][a-z_-]*[ >]|# AGENTS.md|# Context from my IDE|# Files |Caveat: the messages below|Base directory for this skill"
-                      r"|This session is being continued|\[SYSTEM NOTIFICATION|\[Request interrupted")
+INJECTED = re.compile(r"<(?:system|task|command|local-command|environment|user|turn|cross-session|bash|subagent|browser|ide|codex|external|send)[_-][a-z0-9_-]*[ >]"
+                      r"|<(?!pasted_content)([a-z]+[_-][a-z0-9_-]*)[ >].*</\1>\s*\Z|# AGENTS.md|# Context from my IDE|# Files |Caveat: the messages below|Base directory for this skill"
+                      r"|This session is being continued|\[SYSTEM NOTIFICATION|\[Request interrupted", re.S)
 REQUEST = re.compile(r"^## My request[^\n]*\n", re.M)
 BLOCK = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction)\b.*?</\1>", re.S)
 NOISE = re.compile(r'"type":"(item_completed|token_count|token_usage_record|world_state|reasoning|turn_context)"')
@@ -41,27 +43,41 @@ CAUSES = {
 }
 
 
-FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
-STARTED = re.compile(rb'running in background with ID: (\w+)|"backgroundTaskId":"(\w+)"|"toolUseResult":\{"taskId":"(\w+)","timeoutMs"|Async agent launched.{0,400}?agentId: (\w+)', re.S)
+FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "coi", "á", "ạ", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
+STARTED = re.compile(rb'"backgroundTaskId":"(\w+)"|"toolUseResult":\{"taskId":"(\w+)","timeoutMs"|"status":"async_launched","agentId":"(\w+)"')
 FINISHED = re.compile(rb"<task-id>(\w+)</task-id>")
 
 
 def normal(text):
-    return " ".join(re.sub(r"[^\w\s]", " ", text.lower()).split())
+    return " ".join(re.sub(r"[^\w\s]", " ", unicodedata.normalize("NFC", text.lower())).split())
+
+
+def phrases(words):
+    if not words:
+        return []
+    for n in range(min(3, len(words)), 0, -1):
+        first = " ".join(words[:n])
+        if n == 1 and misspelt(first):
+            first = "continue"
+        if first in NUDGES:
+            rest = phrases(words[n:])
+            if rest is not None:
+                return [first] + rest
+    return phrases(words[1:]) if words[0] in FILLER else None
+
+
+def misspelt(word):
+    return 6 <= len(word) <= 11 and ("u" in word and word[0] == "c" or word.startswith("contin")) \
+        and word not in ("continued", "continues", "continuous", "continual", "continent", "continents", "contingent") \
+        and difflib.SequenceMatcher(None, word, "continue").ratio() >= 0.8
 
 
 def nudge(text):
-    words = normal(text)
-    if words not in NUDGES:
-        words = " ".join(w for w in words.split() if w not in FILLER)
-    if not words or len(words) > 24:
+    words = normal(text).split()
+    if not words or len(words) > 8:
         return None
-    if words in NUDGES:
-        return GROUPS.get(words, "continue" if words in ("please continue", "continue please") else words)
-    if " " not in words and 6 <= len(words) <= 11 and words[0] == "c" and "u" in words and difflib.SequenceMatcher(None, words, "continue").ratio() >= 0.8 \
-            and words not in ("continued", "continues", "continuous"):
-        return "continue"
-    return None
+    labels = [GROUPS.get(p, p) for p in phrases(words) or ()]
+    return next((x for x in labels if x not in ANSWERS), labels[0]) if labels else None
 
 
 def texts(content):
@@ -77,6 +93,8 @@ def typed(content):
 
 def asks(text):
     lines = [x.strip(" *_`") for x in text.strip().splitlines() if x.strip()]
+    while lines and re.match(r"[-•+]\s|\(?\w[.)]\s", lines[-1]) and "?" not in lines[-1]:
+        lines.pop()
     return any(re.search(r"[?？](?=[\s)*_\"”']|$)", x) for x in lines[-3:])
 
 
@@ -93,10 +111,12 @@ def claude_cause(raw):
         return "stopped" if any(t.startswith("[Request interrupted") for t in texts(content)) else "cut"
     if d.get("isApiErrorMessage"):
         kind, words = str(d.get("error")), " ".join(texts(content))
+        if "not your usage limit" in words:
+            return "error"
         if kind == "rate_limit" or re.search(r"hit your .*limit|usage limit", words):
             return "limit"
         return "login" if kind in ("authentication_failed", "oauth_org_not_allowed", "billing_error") else "error"
-    if message.get("model") == "<synthetic>" or message.get("stop_reason") == "tool_use" or any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content if not isinstance(content, str)):
+    if message.get("model") == "<synthetic>" or message.get("stop_reason") in ("tool_use", "max_tokens") or content and not texts(content) or any(isinstance(c, dict) and c.get("type") == "tool_use" for c in content if not isinstance(content, str)):
         return "cut"
     return "asked" if asks("\n".join(texts(content))) else "ended"
 
@@ -194,13 +214,13 @@ def read_codex(path):
                 continue
             p = d.get("payload") or {}
             kind = p.get("type")
-            if d.get("type") == "session_meta" and (p.get("thread_source", "user") != "user" or p.get("source") == "exec"):
+            if d.get("type") == "session_meta" and (p.get("thread_source", "user") != "user" or p.get("source") == "exec" or "subagent" in str(p.get("source"))):
                 return
             if kind == "turn_aborted":
                 state = "stopped"
             elif kind == "error":
                 state = codex_error(str(p.get("message")))
-            elif kind in ("function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"):
+            elif str(kind).endswith(("_call", "_call_output")):
                 state = "cut"
             elif kind == "message" and p.get("role") == "assistant":
                 state = "asked" if asks("\n".join(texts(p.get("content")))) else "ended"
@@ -237,11 +257,11 @@ def collect(home, since=None):
             files[agent] += 1
             try:
                 for stamp, text, cause in read(path):
-                    understood[agent] += 1
                     try:
                         at = when(stamp)
                     except ValueError:
                         continue
+                    understood[agent] += 1
                     if (stamp, text) in seen or since and at < since:
                         continue
                     seen.add((stamp, text))
@@ -314,8 +334,8 @@ def report(s, color=False, title=""):
     return "\n".join(out + ["", paint("2", "  Read on this computer only. This report shows none of your other messages."), ""])
 
 
-def compare(rows, day):
-    out = ["", "  Before and from %s" % day, "", "  %-46s %10s %10s" % ("", "before", "from then")]
+def compare(rows, day, title=""):
+    out = ["", "  Before and from %s%s" % (day, title), "", "  %-46s %10s %10s" % ("", "before", "from then")]
     halves = [summary([r for r in rows if (r["at"].astimezone().date() >= day) == late]) for late in (False, True)]
     out.append("  %-46s %10s %10s" % ("messages you typed", *(format(h["messages"], ",") for h in halves)))
     rate = [["%.1f%%" % (100 * n / h["messages"]) if h["messages"] else "none" for n in (h["nudges"], *(h["causes"].get(c, 0) for c in CAUSES))] for h in halves]
@@ -360,10 +380,23 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="babysat", description="How often did you have to tell your coding agent to continue, and why?")
     ap.add_argument("--days", type=days, help="only the last N days")
     ap.add_argument("--split", metavar="YYYY-MM-DD", type=dt.date.fromisoformat, help="compare before and from this day")
+    ap.add_argument("--also", metavar="WORDS", action="append", default=[], help="count this phrase as a nudge too, up to 3 words")
     ap.add_argument("--json", action="store_true", help="counts as JSON")
     ap.add_argument("--demo", action="store_true", help="made-up chats instead of yours")
     ap.add_argument("--version", action="version", version=VERSION)
     a = ap.parse_args(argv)
+    for extra in a.also:
+        if not 1 <= len(normal(extra).split()) <= 3:
+            ap.error("--also takes 1 to 3 words")
+    added = {normal(extra) for extra in a.also} - NUDGES
+    NUDGES.update(added)
+    try:
+        return run(a)
+    finally:
+        NUDGES.difference_update(added)
+
+
+def run(a):
     since = dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=a.days) if a.days else None
     if a.demo:
         os.environ.pop("CLAUDE_CONFIG_DIR", None)
@@ -387,7 +420,10 @@ def main(argv=None):
         os.system("")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
-    print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else compare(rows, a.split) if a.split else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, " (example data)" if a.demo else ""))
+    title = " (example data)" if a.demo else ""
+    if a.demo:
+        s["example"] = True
+    print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else compare(rows, a.split, title) if a.split else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, title))
     return 0
 
 

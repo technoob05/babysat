@@ -14,7 +14,7 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,650 messages, and 570 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 41%, the agent had ended its turn and I wanted more. In 14%, a job it had started was still open, so I may not have needed to type at all.
+I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,722 messages, and 591 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 42%, the agent had ended its turn and I wanted more. In 15%, a job it had started was still open, so I may not have needed to type at all.
 
 Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction.
 
@@ -36,6 +36,7 @@ Each reason needs a different fix. A tool that waits for the reset helps with li
 ```
 babysat --days 7    only the last week
 babysat --split 2026-12-01    compare before and from this day
+babysat --also "jatka"    count one more phrase, for example in your language
 babysat --json      the counts as JSON
 babysat --demo      made-up chats instead of yours
 ```
@@ -45,7 +46,7 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 ## How it counts
 
 - **Only what you typed.** Subagents, tool output, automatic messages, scripted runs and copied lines of resumed chats are left out.
-- **What a nudge is.** A message with nothing but "continue", "go on", "try again", "ok" or the same in some other languages. Misspelt "continue" counts too. Small words around it, such as "please", are ignored. "Continue with the tests" is a real request and does not count. The full list is at the top of `babysat.py`.
+- **What a nudge is.** A message with nothing but "continue", "go on", "try again", "ok" or the same in some other languages. Misspelt "continue" counts too. Small words around it, such as "please", are ignored. "Continue with the tests" is a real request and does not count. The full list is at the top of `babysat.py`, and `--also` adds your own.
 - **An answer is not a nudge.** "Yes" after a question is left out.
 - **The same nudge sent twice** counts once: within 10 seconds in one chat, or within 2 seconds in two chats. Nobody types that fast in two windows, so those are copies.
 
@@ -54,7 +55,7 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 - **The reason is what the chat shows, not what you were thinking.** Open jobs are seen in Claude Code only. A job on another machine is not seen either, so some waiting still counts as "ended its turn". A server you left running can count as an open job.
 - **Old chats disappear.** Claude Code deletes them after a while. To keep a year, set `"cleanupPeriodDays": 365` in `~/.claude/settings.json`.
 - **The chat files have no official format.** If babysat finds chats but understands none of them, it says so instead of showing a zero.
-- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 5.6% to 6.5% of my messages. That is no clear change, because I had only 231 messages from before. Test it with `--split`.
+- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 5.6% to 6.8% of my messages. That is no clear change, because I had only 233 messages from before. Test it with `--split`.
 
 ## Privacy
 

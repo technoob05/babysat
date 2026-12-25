@@ -49,11 +49,11 @@ class Base(unittest.TestCase):
 
 class Words(unittest.TestCase):
     def test_nudges(self):
-        for text in ("continue", "Continue :", "contineu", "conitnue", "cntinue", "tiếp tục đi", "继续", "please continue", "continue đi nè", "ok continue please"):
+        for text in ("continue", "Continue :", "contineu", "conitnue", "cntinue", "tiếp tục đi", "继续", "please continue", "continue đi nè", "ok continue please", "continue làm tiếp đi nè", "oke làm đi nè", "yes, continue", "continue continue"):
             self.assertTrue(babysat.nudge(text), text)
 
     def test_real_requests_are_not_nudges(self):
-        for text in ("continue with the tests in part two", "container", "continuous", "no", "", "???", "fix it", "confine", "context"):
+        for text in ("continue with the tests in part two", "container", "continuous", "no", "", "???", "fix it", "confine", "context", "please", "làm slide đi", "yes delete them", "continue x20", "go to the next one"):
             self.assertIsNone(babysat.nudge(text), text)
 
 
@@ -207,6 +207,56 @@ class Review(Base):
         self.assertEqual(len(self.rows(user("<div> is not centred", 0))), 1)
 
 
+class SecondReview(Base):
+    def codex(self, *middle, meta=None):
+        def item(role, text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"],
+                    "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+        return self.rows({"type": "session_meta", "payload": meta or {}}, item("user", "start", 0), item("assistant", "I will look.", 1), *middle,
+                         item("user", "continue", 5), root=".codex/sessions")
+
+    def test_server_throttle_is_not_your_limit(self):
+        self.assertEqual(self.cause(reply("API Error: Server is temporarily limiting requests (not your usage limit)", isApiErrorMessage=True, error="rate_limit")), "error")
+
+    def test_truncated_replies(self):
+        self.assertEqual(self.cause(reply("half a sen", "max_tokens")), "cut")
+        self.assertEqual(self.cause({"type": "assistant", "message": {"content": [{"type": "thinking", "thinking": "x"}], "stop_reason": None}}), "cut")
+
+    def test_codex_cut_during_web_search(self):
+        self.assertEqual(self.codex({"type": "response_item", "payload": {"type": "web_search_call"}})[-1]["cause"], "cut")
+        self.assertEqual(self.codex()[-1]["cause"], "ended")
+
+    def test_old_codex_subagents(self):
+        self.assertEqual(self.codex(meta={"source": {"subagent": "review"}}), [])
+
+    def test_combining_accents(self):
+        self.assertTrue(babysat.nudge("ti\u00ea\u0301p"))
+
+    def test_more_misspellings(self):
+        for word in ("contine", "continu", "contiune"):
+            self.assertEqual(babysat.nudge(word), "continue", word)
+        for word in ("continent", "contains", "continual", "combine"):
+            self.assertIsNone(babysat.nudge(word), word)
+
+    def test_typed_custom_element(self):
+        self.assertEqual(len(self.rows(user("<my-button> does not render", 0), user("<new_machine_tag>\nx\n</new_machine_tag>", 1),
+                                       user("<external_page_1_of_1>\nx", 2), user("<pasted_content id=\"1\">\nx\n</pasted_content>", 3))), 2)
+
+    def test_question_with_options(self):
+        self.assertEqual(self.cause(reply("Which one?\n\n1. Red\n2. Blue\n- Green\n- None")), "asked")
+
+    def test_quoted_job_text(self):
+        self.assertEqual(self.cause(user("x", 1, toolUseResult={"stdout": 'running in background with ID: abc "backgroundTaskId":"b2"'}), reply()), "ended")
+
+    def test_new_time_format_is_reported(self):
+        for i in range(2):
+            self.write([{**user("a", 0), "timestamp": 1796083200}], "%d.jsonl" % i)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            babysat.collect(self.home)
+        self.assertIn("format may have changed", err.getvalue())
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -239,6 +289,11 @@ class Report(Base):
             self.write(['{"kind":"new"}'], "%d.jsonl" % i)
         self.assertIn("format may have changed", self.run_main()[2])
 
+    def test_also(self):
+        self.write([user("a", 0), reply(), user("jatka", 5)])
+        self.assertEqual(json.loads(self.run_main("--json", "--also", "Jatka")[1])["words"], {"jatka": 1})
+        self.assertEqual(json.loads(self.run_main("--json")[1])["nudges"], 0)
+
     def test_extreme_days(self):
         self.write([user("a", 0)])
         self.assertEqual(self.run_main("--days", "1000000")[0], 0)
@@ -263,6 +318,8 @@ class Report(Base):
         out = self.run_main("--demo")[1]
         self.assertIn("example data", out)
         self.assertIn("192 messages", out)
+        self.assertIn("example data", self.run_main("--demo", "--split", "2026-12-05")[1])
+        self.assertTrue(json.loads(self.run_main("--demo", "--json")[1])["example"])
 
     def test_files_are_not_changed(self):
         self.write([user("continue", 0)])
