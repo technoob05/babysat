@@ -14,7 +14,7 @@ The picture shows made-up data. Run `babysat --demo` to see it yourself.
 
 ## Why I made it
 
-I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,546 messages, and 468 of them, about 1 in 8, only told the agent to keep going. Usage limits came before 16% of those. In 37%, the agent had ended its turn and I wanted more. In 23%, it was only waiting for a job it had started, and I did not need to type anything.
+I thought usage limits were the reason I typed "continue" all day. I was wrong. In 68 days I typed 3,650 messages, and 570 of them, about 1 in 6, only told the agent to keep going. Usage limits came before 20% of those. In 41%, the agent had ended its turn and I wanted more. In 14%, a job it had started was still open, so I may not have needed to type at all.
 
 Each reason needs a different fix. A tool that waits for the reset helps with limits. An agent that stops too early needs a better instruction.
 
@@ -23,7 +23,7 @@ Each reason needs a different fix. A tool that waits for the reset helps with li
 | It says | What the chat shows just before your message |
 |---|---|
 | it ended its turn, and you wanted more | a normal end of the answer |
-| it was waiting for a job it had started | a background job with no finish notice yet, or a wake-up it had set |
+| a job it had started was still open | a background job with no finish notice yet, or a wake-up it had set |
 | you hit a usage limit | the limit message |
 | it asked you a question | a question in the last lines |
 | it was cut off in the middle of work | an unfinished step, for example after an editor crash |
@@ -47,14 +47,14 @@ Change your `CLAUDE.md`, work for a week, then use `--split` with the day of the
 - **Only what you typed.** Subagents, tool output, automatic messages, scripted runs and copied lines of resumed chats are left out.
 - **What a nudge is.** A message with nothing but "continue", "go on", "try again", "ok" or the same in some other languages. Misspelt "continue" counts too. Small words around it, such as "please", are ignored. "Continue with the tests" is a real request and does not count. The full list is at the top of `babysat.py`.
 - **An answer is not a nudge.** "Yes" after a question is left out.
-- **Same nudge twice within 10 seconds** counts once.
+- **The same nudge sent twice** counts once: within 10 seconds in one chat, or within 2 seconds in two chats. Nobody types that fast in two windows, so those are copies.
 
 ## Limits
 
-- **The reason is what the chat shows, not what you were thinking.** Waiting for a job is seen in Claude Code only. In Codex it counts as "ended its turn".
+- **The reason is what the chat shows, not what you were thinking.** Open jobs are seen in Claude Code only. A job on another machine is not seen either, so some waiting still counts as "ended its turn". A server you left running can count as an open job.
 - **Old chats disappear.** Claude Code deletes them after a while. To keep a year, set `"cleanupPeriodDays": 365` in `~/.claude/settings.json`.
 - **The chat files have no official format.** If babysat finds chats but understands none of them, it says so instead of showing a zero.
-- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 5.2% to 4.8% of my messages, which is no clear change, and I had only 231 messages from before. Test it with `--split`.
+- **The advice may not work for you.** I added a "finish without being asked" rule on 5 November. Turns that ended too early went from 5.6% to 6.5% of my messages. That is no clear change, because I had only 231 messages from before. Test it with `--split`.
 
 ## Privacy
 

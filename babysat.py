@@ -12,7 +12,7 @@ import tempfile
 from collections import Counter
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 NUDGES = {
     "continue", "please continue", "continue please", "go on", "go ahead", "keep going", "carry on", "proceed", "resume",
     "ok continue", "next", "try again", "retry", "again", "do it", "go", "yes", "y", "yes please", "ok", "okay", "sure", "yep",
@@ -20,10 +20,10 @@ NUDGES = {
     "continua", "continúa", "sigue", "continuar", "continuer", "weiter", "mach weiter", "продолжай", "дальше",
     "继续", "繼續", "続けて", "계속", "lanjut", "lanjutkan", "devam", "devam et",
 }
-ANSWERS = {"yes", "y", "yes please", "ok", "okay", "sure", "yep", "go ahead", "do it", "go", "ok làm đi"}
+ANSWERS = {"yes / ok", "go ahead", "do it", "go", "ok làm đi"}
 GROUPS = {"yes": "yes / ok", "y": "yes / ok", "yes please": "yes / ok", "ok": "yes / ok", "okay": "yes / ok",
           "sure": "yes / ok", "yep": "yes / ok", "try again": "try again", "retry": "try again", "again": "try again"}
-INJECTED = re.compile(r"<[a-z][a-z_-]*[ >]|# AGENTS.md|# Context from my IDE|# Files |Caveat: the messages below|Base directory for this skill"
+INJECTED = re.compile(r"<[a-z]+[_-][a-z_-]*[ >]|# AGENTS.md|# Context from my IDE|# Files |Caveat: the messages below|Base directory for this skill"
                       r"|This session is being continued|\[SYSTEM NOTIFICATION|\[Request interrupted")
 REQUEST = re.compile(r"^## My request[^\n]*\n", re.M)
 BLOCK = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction)\b.*?</\1>", re.S)
@@ -35,14 +35,14 @@ CAUSES = {
     "stopped": ("you had stopped it yourself", "nothing to fix, this one was you"),
     "asked": ("it asked you a question", 'CLAUDE.md: "Pick a sensible default and go on. Ask only before something you cannot undo."'),
     "cut": ("it was cut off in the middle of work", "look for editor crashes, reloads and closed windows"),
-    "waiting": ("it was waiting for a job it had started", "wait for the job, or ask for one status line at each step"),
+    "waiting": ("a job it had started was still open", "wait for the job, or ask for one status line at each step"),
     "ended": ("it ended its turn, and you wanted more", 'CLAUDE.md: "List every item first. Do not stop until each one is done or blocked."'),
     "start": ("first message we can see in that chat", ""),
 }
 
 
 FILLER = {"please", "pls", "plz", "now", "then", "bro", "đi", "nè", "nha", "nhé", "luôn", "bạn", "por", "favor", "bitte"}
-STARTED = re.compile(rb'running in background with ID: (\w+)|"backgroundTaskId":"(\w+)"|Async agent launched.{0,400}?agentId: (\w+)', re.S)
+STARTED = re.compile(rb'running in background with ID: (\w+)|"backgroundTaskId":"(\w+)"|"toolUseResult":\{"taskId":"(\w+)","timeoutMs"|Async agent launched.{0,400}?agentId: (\w+)', re.S)
 FINISHED = re.compile(rb"<task-id>(\w+)</task-id>")
 
 
@@ -77,13 +77,16 @@ def typed(content):
 
 def asks(text):
     lines = [x.strip(" *_`") for x in text.strip().splitlines() if x.strip()]
-    return any(x.endswith(("?", "？")) for x in lines[-3:])
+    return any(re.search(r"[?？](?=[\s)*_\"”']|$)", x) for x in lines[-3:])
 
 
 def claude_cause(raw):
     if raw is None:
         return "start"
-    d = json.loads(raw)
+    try:
+        d = json.loads(raw)
+    except ValueError:
+        return "cut"
     message = d.get("message") or {}
     content = message.get("content") or []
     if d.get("type") == "user":
@@ -99,14 +102,14 @@ def claude_cause(raw):
 
 
 def read_claude(path):
-    before, jobs, wake = None, set(), False
+    before, jobs, wake = None, set(), None
     with open(path, "rb") as f:
         for raw in f:
+            if b"<task-id>" in raw and b"<status>" in raw and b'"toolUseResult"' not in raw:
+                jobs.difference_update(FINISHED.findall(raw))
             kind = b'"type":"user"' in raw, b'"type":"assistant"' in raw
             if not any(kind) or b'"isSidechain":true' in raw:
                 continue
-            if kind[0] and b"<task-id>" in raw:
-                jobs.difference_update(FINISHED.findall(raw))
             if b'"toolUseResult"' in raw:
                 jobs.update(next(filter(None, m)) for m in STARTED.findall(raw))
                 before = raw
@@ -120,8 +123,8 @@ def read_claude(path):
                 calls = (d.get("message") or {}).get("content")
                 for c in calls if isinstance(calls, list) else ():
                     if isinstance(c, dict) and c.get("name") == "ScheduleWakeup":
-                        wake = not (c.get("input") or {}).get("stop")
-            if d.get("type") != "user" or d.get("isMeta") or d.get("isCompactSummary") or d.get("entrypoint") == "sdk-cli":
+                        wake = due(d.get("timestamp"), (c.get("input") or {}).get("delaySeconds"))
+            if d.get("type") != "user" or d.get("isMeta") or d.get("isCompactSummary") or str(d.get("entrypoint")).startswith("sdk-"):
                 continue
             content = (d.get("message") or {}).get("content")
             if any(t.startswith("[Request interrupted") for t in texts(content)):
@@ -131,8 +134,8 @@ def read_claude(path):
                 continue
             text = typed(content)
             if text:
-                yield str(d.get("timestamp")), text, (lambda b=before, w=wake or bool(jobs): "waiting" if claude_cause(b) == "ended" and w else claude_cause(b))
-                wake = False
+                yield str(d.get("timestamp")), text, (lambda b=before, w=bool(jobs) or wake is not None and when(str(d.get("timestamp"))) < wake: "waiting" if claude_cause(b) == "ended" and w else claude_cause(b))
+                wake = None
                 if not nudge(text):
                     jobs.clear()
                 before = raw
@@ -166,8 +169,17 @@ def opened(path):
             job.stdout.close()
             job.wait()
     else:
-        with zstd.open(path, "rt", encoding="utf-8", errors="replace") as f:
-            yield f
+        try:
+            with zstd.open(path, "rt", encoding="utf-8", errors="replace") as f:
+                yield f
+        except zstd.ZstdError as e:
+            raise OSError from e
+
+
+def codex_error(words):
+    if re.search(r"hit your .*limit|usage limit", words, re.I):
+        return "limit"
+    return "login" if re.search(r"\b401\b|unauthorized|sign in|log in", words, re.I) else "error"
 
 
 def read_codex(path):
@@ -187,7 +199,7 @@ def read_codex(path):
             if kind == "turn_aborted":
                 state = "stopped"
             elif kind == "error":
-                state = "limit" if "limit" in str(p.get("message")) else "error"
+                state = codex_error(str(p.get("message")))
             elif kind in ("function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output"):
                 state = "cut"
             elif kind == "message" and p.get("role") == "assistant":
@@ -197,6 +209,13 @@ def read_codex(path):
                 if text:
                     yield str(d.get("timestamp")), text, (lambda s=state: s)
                     state = "cut"
+
+
+def due(stamp, seconds):
+    try:
+        return when(stamp) + dt.timedelta(seconds=float(seconds))
+    except (AttributeError, TypeError, ValueError, OverflowError):
+        return None
 
 
 def when(stamp):
@@ -228,7 +247,7 @@ def collect(home, since=None):
                     seen.add((stamp, text))
                     label = nudge(text)
                     why = cause() if label else None
-                    if why == "asked" and normal(text) in ANSWERS:
+                    if why == "asked" and label in ANSWERS:
                         label = why = None
                     rows.append({"at": at, "agent": agent, "session": path.name.split(".jsonl")[0][-36:], "text": normal(text), "nudge": label,
                                  "cause": why})
@@ -237,14 +256,14 @@ def collect(home, since=None):
             except (OSError, ValueError, TypeError, AttributeError, EOFError):
                 unread += 1
     for agent in files:
-        if files[agent] >= 5 and not understood[agent] and not packed:
+        if files[agent] >= 2 and not understood[agent] and not (agent == "Codex" and packed):
             print("Found %d %s chats but no typed message in them. The chat format may have changed: please open an issue." % (files[agent], agent), file=sys.stderr)
     rows.sort(key=lambda r: r["at"])
     kept, last = [], {}
     for r in rows:
-        previous = last.get(r["text"])
-        last[r["text"]] = r["at"]
-        if r["nudge"] and previous and (r["at"] - previous).total_seconds() < 10:
+        same, anywhere = last.get((r["session"], r["text"])), last.get(r["text"])
+        last[r["session"], r["text"]] = last[r["text"]] = r["at"]
+        if r["nudge"] and (same and (r["at"] - same).total_seconds() < 10 or anywhere and (r["at"] - anywhere).total_seconds() < 2):
             continue
         kept.append(r)
     return kept, unread, packed
@@ -303,6 +322,8 @@ def compare(rows, day):
     for i, name in enumerate(["all nudges"] + ["- " + CAUSES[c][0] for c in CAUSES]):
         if {rate[0][i], rate[1][i]} - {"0.0%", "none"}:
             out.append("  %-46s %10s %10s" % (name, rate[0][i], rate[1][i]))
+    if min(h["nudges"] for h in halves) < 30:
+        out += ["", "  One side has fewer than 30 nudges, so a difference may be chance."]
     return "\n".join(out + ["", "  Shares of all messages you typed. Other things may have changed on that day too.", ""])
 
 
@@ -328,9 +349,16 @@ def example(home):
         (folder / ("chat%d.jsonl" % chat)).write_text("\n".join(json.dumps(x, separators=(",", ":")) for x in lines), encoding="utf-8")
 
 
+def days(text):
+    n = float(text)
+    if not n > 0:
+        raise argparse.ArgumentTypeError("use a number above 0")
+    return min(n, 36500)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="babysat", description="How often did you have to tell your coding agent to continue, and why?")
-    ap.add_argument("--days", type=float, help="only the last N days")
+    ap.add_argument("--days", type=days, help="only the last N days")
     ap.add_argument("--split", metavar="YYYY-MM-DD", type=dt.date.fromisoformat, help="compare before and from this day")
     ap.add_argument("--json", action="store_true", help="counts as JSON")
     ap.add_argument("--demo", action="store_true", help="made-up chats instead of yours")
@@ -350,11 +378,13 @@ def main(argv=None):
     if packed:
         print("%d compressed Codex chats were skipped. Install zstd or use Python 3.14 to count them." % packed, file=sys.stderr)
     if not rows:
-        print("No Claude Code or Codex chats found here. Try: babysat --demo", file=sys.stderr)
+        print("No messages typed to Claude Code or Codex found here. Try: babysat --demo", file=sys.stderr)
         return 1
     s = summary(rows)
     if a.split:
         s = {"before": summary([r for r in rows if r["at"].astimezone().date() < a.split]), "from": summary([r for r in rows if r["at"].astimezone().date() >= a.split])} if a.json else s
+    if os.name == "nt":
+        os.system("")
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     print(json.dumps(s, indent=2, ensure_ascii=False) if a.json else compare(rows, a.split) if a.split else report(s, sys.stdout.isatty() and "NO_COLOR" not in os.environ, " (example data)" if a.demo else ""))

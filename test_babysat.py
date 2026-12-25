@@ -80,11 +80,16 @@ class Causes(Base):
 
     def test_waiting_for_a_job(self):
         start = user("x", 1, toolUseResult={"backgroundTaskId": "b1"})
-        end = user("<task-notification><task-id>b1</task-id>", 2)
-        wake = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup", "input": {}}], "stop_reason": "tool_use"}}
+        end = user("<task-notification><task-id>b1</task-id><status>completed</status>", 2)
+        wake = {"type": "assistant", "timestamp": user("", 1)["timestamp"], "message": {"content": [{"type": "tool_use", "name": "ScheduleWakeup", "input": {"delaySeconds": 600}}], "stop_reason": "tool_use"}}
         self.assertEqual(self.cause(start, reply()), "waiting")
         self.assertEqual(self.cause(start, end, reply()), "ended")
         self.assertEqual(self.cause(wake, reply()), "waiting")
+        self.assertEqual(self.rows(user("a", 0), wake, reply(), user("continue", 30))[-1]["cause"], "ended")
+        watch = user("x", 1, toolUseResult={"taskId": "b1", "timeoutMs": 9})
+        event = user("<task-notification><task-id>b1</task-id><event>50%</event>", 2)
+        self.assertEqual(self.cause(watch, event, reply()), "waiting")
+        self.assertEqual(self.cause(watch, event, end, reply()), "ended")
         self.assertEqual(self.cause(start, reply(), user("new request", 3), reply()), "ended")
 
     def test_first_message(self):
@@ -158,6 +163,50 @@ class Reading(Base):
         self.assertEqual(self.rows({"type": "session_meta", "payload": {"source": "exec"}}, item("user", "x", 9), name="b.jsonl", root=".codex/sessions/2025"), rows)
 
 
+class Review(Base):
+    def codex_error(self, message):
+        def item(text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"],
+                    "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        return self.rows(item("start", 0), {"type": "event_msg", "payload": {"type": "error", "message": message}}, item("continue", 5),
+                         root=".codex/sessions")[-1]["cause"]
+
+    def test_polite_answer(self):
+        self.assertIsNone(self.rows(user("a", 0), reply("Shall I push it?"), user("go ahead please", 5))[-1]["nudge"])
+
+    def test_question_followed_by_more_words(self):
+        self.assertIsNone(self.rows(user("a", 0), reply("Shall I push it? I can also open a pull request."), user("yes", 5))[-1]["nudge"])
+
+    def test_link_is_not_a_question(self):
+        self.assertEqual(self.cause(reply("See https://x.org/a?b=1 for more.")), "ended")
+
+    def test_torn_tool_line(self):
+        rows = self.rows(user("a", 0), '{"type":"user","toolUseResult":{"stdout":"abc', user("continue", 5), user("b", 6))
+        self.assertEqual([r["cause"] for r in rows], [None, "cut", None])
+
+    def test_two_windows_at_once(self):
+        self.write([user("continue", 0)], "a.jsonl")
+        self.assertEqual(len(self.rows(user("continue", 0.1), name="b.jsonl")), 2)
+        self.assertEqual(len(self.rows(user("continue", 0.02), name="b.jsonl")), 1)
+
+    def test_broken_archive(self):
+        self.write([user("a", 0)])
+        self.write(["not zstd"], "a.jsonl.zst", ".codex/sessions")
+        rows, unread, packed = babysat.collect(self.home)
+        self.assertEqual((len(rows), unread + packed), (1, 1))
+
+    def test_every_sdk_run_is_left_out(self):
+        self.assertEqual(self.rows(user("continue", 0, entrypoint="sdk-py")), [])
+
+    def test_codex_errors(self):
+        self.assertEqual(self.codex_error("exceeded retry limit, last status: 500 Internal Server Error"), "error")
+        self.assertEqual(self.codex_error("You've hit your usage limit. Try again at 1:55 PM."), "limit")
+        self.assertEqual(self.codex_error("unexpected status 401 Unauthorized"), "login")
+
+    def test_typed_html_counts(self):
+        self.assertEqual(len(self.rows(user("<div> is not centred", 0))), 1)
+
+
 class Report(Base):
     def run_main(self, *args):
         out, err = io.StringIO(), io.StringIO()
@@ -186,9 +235,19 @@ class Report(Base):
         self.assertEqual(json.loads(self.run_main("--split", "2026-12-02", "--json")[1])["from"]["nudges"], 0)
 
     def test_unknown_format_is_reported(self):
-        for i in range(5):
+        for i in range(2):
             self.write(['{"kind":"new"}'], "%d.jsonl" % i)
         self.assertIn("format may have changed", self.run_main()[2])
+
+    def test_extreme_days(self):
+        self.write([user("a", 0)])
+        self.assertEqual(self.run_main("--days", "1000000")[0], 0)
+        with self.assertRaises(SystemExit):
+            self.run_main("--days", "0")
+
+    def test_split_warns_about_small_numbers(self):
+        self.write([user("a", 0), reply(), user("continue", 5), user("b", 3000)])
+        self.assertIn("may be chance", self.run_main("--split", "2026-12-02")[1])
 
     def test_empty_computer(self):
         code, out, err = self.run_main()
