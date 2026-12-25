@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "babysat"
+description = "How often do you have to tell your coding agent to continue, and why?"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.9"
+dynamic = ["version"]
+
+[project.scripts]
+babysat = "babysat:main"
+
+[tool.setuptools]
+py-modules = ["babysat"]
+
+[tool.setuptools.dynamic]
+version = { attr = "babysat.VERSION" }

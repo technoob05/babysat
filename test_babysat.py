@@ -1,0 +1,155 @@
+import datetime as dt
+import io
+import json
+import os
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+import babysat
+
+CLOCK = dt.datetime(2026, 12, 1, tzinfo=dt.timezone.utc)
+
+
+def user(text, minute, **more):
+    return {"type": "user", "timestamp": (CLOCK + dt.timedelta(minutes=minute)).isoformat().replace("+00:00", "Z"), "message": {"content": text}, **more}
+
+
+def reply(text="Done.", stop="end_turn", **more):
+    return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}], "stop_reason": stop, "model": "m"}, **more}
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.home = Path(folder.name)
+        clean = mock.patch.dict(os.environ)
+        clean.start()
+        self.addCleanup(clean.stop)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        os.environ.pop("CODEX_HOME", None)
+
+    def write(self, lines, name="a.jsonl", root=".claude/projects/p"):
+        path = self.home / root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(x if isinstance(x, str) else json.dumps(x, separators=(",", ":")) for x in lines), encoding="utf-8")
+
+    def rows(self, *lines, **more):
+        self.write(lines, **more)
+        return babysat.collect(self.home)[0]
+
+    def cause(self, *before):
+        return self.rows(user("start the work", 0), *before, user("continue", 5))[-1]["cause"]
+
+
+class Words(unittest.TestCase):
+    def test_nudges(self):
+        for text in ("continue", "Continue :", "contineu", "conitnue", "cntinue", "tiếp tục đi", "继续", "please continue"):
+            self.assertTrue(babysat.nudge(text), text)
+
+    def test_real_requests_are_not_nudges(self):
+        for text in ("continue with the tests in part two", "container", "continuous", "no", "", "???", "fix it", "confine", "context"):
+            self.assertIsNone(babysat.nudge(text), text)
+
+
+class Causes(Base):
+    def test_each_cause(self):
+        self.assertEqual(self.cause(reply()), "ended")
+        self.assertEqual(self.cause(reply("Shall I push it?")), "asked")
+        self.assertEqual(self.cause(reply("You've hit your 5-hour limit", isApiErrorMessage=True, error="rate_limit")), "limit")
+        self.assertEqual(self.cause(reply("API Error", isApiErrorMessage=True, error="server_error")), "error")
+        self.assertEqual(self.cause(reply("Sign in", isApiErrorMessage=True, error="authentication_failed")), "login")
+        self.assertEqual(self.cause(reply(), user("[Request interrupted by user]", 2)), "stopped")
+        self.assertEqual(self.cause(reply("x", "tool_use")), "cut")
+        self.assertEqual(self.cause(reply(), user("output", 2, toolUseResult={})), "cut")
+        self.assertEqual(self.cause(), "cut")
+
+    def test_filler_line_after_a_restart_is_a_cut(self):
+        filler = reply("No response requested.", "stop_sequence")
+        filler["message"]["model"] = "<synthetic>"
+        self.assertEqual(self.cause(filler), "cut")
+
+    def test_yes_to_a_question_is_an_answer_not_a_nudge(self):
+        self.assertIsNone(self.rows(user("a", 0), reply("Shall I push it?"), user("yes", 5))[-1]["nudge"])
+        self.assertEqual(self.rows(user("a", 0), reply("Pushed."), user("yes", 5))[-1]["nudge"], "yes / ok")
+
+    def test_first_message(self):
+        self.assertEqual(self.rows(user("continue", 0))[0]["cause"], "start")
+
+
+class Reading(Base):
+    def test_only_typed_messages_count(self):
+        rows = self.rows(user("hello", 0), user("continue", 1, isSidechain=True), user("continue", 2, isMeta=True),
+                         user("continue", 3, entrypoint="sdk-cli"), user("continue", 4, origin={"kind": "task"}),
+                         user("<system-reminder>continue</system-reminder>", 5), user("<task-notification>x", 6), "{broken")
+        self.assertEqual([r["text"] for r in rows], ["hello"])
+
+    def test_subagent_files_are_skipped(self):
+        self.assertEqual(self.rows(user("continue", 0), root=".claude/projects/p/s/subagents"), [])
+
+    def test_resumed_chat_copies_count_once(self):
+        self.write([user("continue", 0)], "a.jsonl")
+        self.assertEqual(len(self.rows(user("continue", 0), user("more", 1), name="b.jsonl")), 2)
+
+    def test_same_nudge_within_ten_seconds_counts_once(self):
+        self.assertEqual(len(self.rows(user("continue", 0), user("continue", 0.1), user("continue", 1))), 2)
+
+    def test_codex(self):
+        def item(role, text, minute):
+            return {"type": "response_item", "timestamp": user("", minute)["timestamp"],
+                    "payload": {"type": "message", "role": role, "content": [{"type": "input_text", "text": text}]}}
+        rows = self.rows({"type": "session_meta", "payload": {}}, item("user", "start", 0), item("assistant", "Go on?", 1), item("user", "yes", 2),
+                         {"type": "event_msg", "payload": {"type": "turn_aborted"}}, item("user", "continue", 3), root=".codex/sessions/2026")
+        self.assertEqual([r["cause"] for r in rows], [None, None, "stopped"])
+        self.assertEqual(self.rows({"type": "session_meta", "payload": {"source": "exec"}}, item("user", "x", 9), name="b.jsonl", root=".codex/sessions/2025"), rows)
+
+
+class Report(Base):
+    def run_main(self, *args):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("pathlib.Path.home", return_value=self.home), redirect_stdout(out), redirect_stderr(err):
+            code = babysat.main(list(args))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_no_chat_text_and_no_paths_in_the_report(self):
+        self.write([user("SECRET plan", 0), reply("SECRET answer"), user("continue", 5)], "SECRET.jsonl", ".claude/projects/SECRET")
+        for args in ((), ("--json",)):
+            code, out, _ = self.run_main(*args)
+            self.assertEqual(code, 0)
+            self.assertNotIn("SECRET", out)
+            self.assertNotIn(str(self.home), out)
+
+    def test_counts_add_up(self):
+        self.write([user("a", 0), reply(), user("continue", 5), reply("ok?"), user("yes", 9), reply(), user("yes", 12)])
+        s = json.loads(self.run_main("--json")[1])
+        self.assertEqual((s["messages"], s["nudges"], s["longest_chain"]), (4, 2, 1))
+        self.assertEqual(sum(s["words"].values()), sum(s["causes"].values()))
+
+    def test_empty_computer(self):
+        code, out, err = self.run_main()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("--demo", err)
+
+    def test_no_nudges(self):
+        self.write([user("build it", 0)])
+        self.assertIn("never had to", self.run_main()[1])
+
+    def test_demo_is_labelled(self):
+        self.write([user("SECRET", 0)])
+        out = self.run_main("--demo")[1]
+        self.assertIn("example data", out)
+        self.assertIn("192 messages", out)
+
+    def test_files_are_not_changed(self):
+        self.write([user("continue", 0)])
+        path = self.home / ".claude/projects/p/a.jsonl"
+        before = path.read_bytes(), path.stat().st_mtime_ns
+        self.run_main()
+        self.assertEqual((path.read_bytes(), path.stat().st_mtime_ns), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
