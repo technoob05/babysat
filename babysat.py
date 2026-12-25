@@ -37,7 +37,7 @@ CAUSES = {
     "stopped": ("you had stopped it yourself", "nothing to fix, this one was you"),
     "asked": ("it asked you a question", 'CLAUDE.md: "Pick a sensible default and go on. Ask only before something you cannot undo."'),
     "cut": ("it was cut off in the middle of work", "look for editor crashes, reloads and closed windows"),
-    "waiting": ("it was waiting for a job that was still running", 'CLAUDE.md: "When a job runs elsewhere, start a background check that ends when the job does."'),
+    "waiting": ("it was waiting for a job that was still running", 'CLAUDE.md: "For a remote job, start a background check that ends when it does."'),
     "ended": ("it ended its turn, and you wanted more", 'CLAUDE.md: "List every item first. Do not stop until each one is done or blocked."'),
     "start": ("first message we can see in that chat", ""),
 }
