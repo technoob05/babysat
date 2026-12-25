@@ -88,6 +88,6 @@ babysat only reads, and sends nothing. The report never prints your other messag
 
 ## Similar tools
 
-[unsnooze](https://github.com/saaranshM/unsnooze) and [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry) resume a chat after a usage limit. [retro](https://github.com/craftwork-design/retro) also counts nudges in Claude Code, and goes on to turn your corrections into rules with the help of a model. Claude Code has `/insights`, a wider report written by a model. babysat answers one question, with exact counts, for both agents.
+[unsnooze](https://github.com/saaranshM/unsnooze) and [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry) resume a chat after a usage limit. [retro](https://github.com/craftwork-design/retro) also counts nudges in Claude Code, and goes on to turn your corrections into rules with the help of a model. Claude Code has `/insights`, a wider report written by a model. [wait-for](https://github.com/savchenko-dev/wait-for) gives several agents a full tool for waiting. The babysat hook is smaller: it only notices that Claude said it is waiting and that nothing watches the job. babysat answers one question, with exact counts, for both agents.
 
 MIT license.
