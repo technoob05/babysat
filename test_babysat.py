@@ -302,6 +302,13 @@ class Hook(Base):
         self.assertIsNone(self.ask(background_tasks=[], session_crons=[{"id": "c1"}]))
         self.assertIsNotNone(self.ask(user("x", 1, toolUseResult={"backgroundTaskId": "gone"}), background_tasks=[], session_crons=[]))
 
+    def test_live_crons_do_not_require_background_task_field(self):
+        self.assertIsNone(self.ask(session_crons=[{"id": "c1"}]))
+        self.assertIsNotNone(self.ask(session_crons=[]))
+        self.assertIsNone(self.ask(user("x", 1, toolUseResult={"backgroundTaskId": "b1"}), session_crons=[]))
+        self.assertIsNone(self.ask(background_tasks=[{"id": "b1", "status": "running"}]))
+        self.assertIsNotNone(self.ask(background_tasks=[]))
+
     def test_broken_input_never_blocks(self):
         for text in ("", "[]", "{}", '{"last_assistant_message": "The job is still running."}',
                      '{"last_assistant_message": "The job is still running.", "transcript_path": "/none"}'):
