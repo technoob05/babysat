@@ -8,6 +8,8 @@ uvx --from git+https://github.com/technoob05/babysat babysat
 
 The count needs no account, no model and no network. One Python file, plus one small package to read packed Codex chats on Python 3.10 to 3.13.
 
+<p align="center"><img src="assets/demo.gif" alt="A baby robot is fed the word continue three times. A long job ends and nobody tells the robot. With babysat it sets a check and wakes up by itself" width="640"></p>
+
 <img src="assets/report.svg" alt="Example report" width="820">
 
 The picture shows made-up data. Run `babysat --demo` to see it yourself.
@@ -95,5 +97,11 @@ babysat only reads, and sends nothing. The report never prints your other messag
 ## Similar tools
 
 [unsnooze](https://github.com/saaranshM/unsnooze) and [claude-auto-retry](https://github.com/cheapestinference/claude-auto-retry) resume a chat after a usage limit. [retro](https://github.com/craftwork-design/retro) also counts nudges in Claude Code, and goes on to turn your corrections into rules with the help of a model. Claude Code has `/insights`, a wider report written by a model. [wait-for](https://github.com/savchenko-dev/wait-for) gives several agents a full tool for waiting. Its stop hook had the same idea first: notice that the agent said it is waiting. Choose it if you want the full tool. The babysat hook is one line in your settings. babysat answers one question, with exact counts, for both agents.
+
+## More small tools for coding agents
+
+- [saidonce](https://github.com/technoob05/saidonce) gives Claude back the rules that a compaction summary dropped.
+- [borrowram](https://github.com/technoob05/borrowram) finishes a job on another machine when your laptop runs out of memory.
+- [boink](https://github.com/technoob05/boink) lets your own picture jump onto the screen when tests pass or fail.
 
 MIT license.
