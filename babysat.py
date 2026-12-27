@@ -294,7 +294,10 @@ def hook(stream):
         d = json.load(stream)
         if d.get("stop_hook_active") or ending(d.get("last_assistant_message") or "") != "waiting":
             return None
-        if d["background_tasks"] or d.get("session_crons") if "background_tasks" in d else will_wake(d["transcript_path"], dt.datetime.now(dt.timezone.utc)):
+        # A live cron is authoritative even on events that omit background_tasks.
+        if d.get("background_tasks") or d.get("session_crons"):
+            return None
+        if "background_tasks" not in d and will_wake(d["transcript_path"], dt.datetime.now(dt.timezone.utc)):
             return None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
