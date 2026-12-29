@@ -23,6 +23,10 @@ jobs:
       - uses: actions/checkout@v5
       - run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          set -o pipefail
           cd proofs && ~/.elan/bin/lean Rules.lean | tee out.txt
-          ! grep -E "sorryAx|error|warning" out.txt
+          if grep -E "sorryAx|error|warning" out.txt; then exit 1; fi
           test "$(grep -c 'depends on axioms' out.txt)" = 7
+          ~/.elan/bin/lean Hook.lean | tee hook-out.txt
+          if grep -E "sorryAx|error|warning" hook-out.txt; then exit 1; fi
+          test "$(grep -Ec 'depends on axioms|does not depend on any axioms' hook-out.txt)" = 5
