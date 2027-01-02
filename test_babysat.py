@@ -309,6 +309,40 @@ class Hook(Base):
         self.assertIsNone(self.ask(background_tasks=[{"id": "b1", "status": "running"}]))
         self.assertIsNotNone(self.ask(background_tasks=[]))
 
+    def test_hook_matches_finite_decision_model(self):
+        # Background has three states; cron is absent, empty, or live.
+        # Each of the 72 well-formed state combinations is checked against an
+        # independent priority table, including whether legacy lookup occurs.
+        for reentry, waiting, bg, cron, legacy in itertools.product(
+                (False, True), (False, True), ("absent", "empty", "live"),
+                ("absent", "empty", "live"), (False, True)):
+            with self.subTest(reentry=reentry, waiting=waiting, bg=bg, cron=cron, legacy=legacy):
+                event = {
+                    "transcript_path": "synthetic-unused",
+                    "last_assistant_message": "The job is still running." if waiting else "Done.",
+                    "stop_hook_active": reentry,
+                }
+                if bg != "absent":
+                    event["background_tasks"] = [{"id": "b1"}] if bg == "live" else []
+                if cron != "absent":
+                    event["session_crons"] = [{"id": "c1"}] if cron == "live" else []
+                # Model: the explicit event controls take priority, then
+                # a legacy transcript check is used only when necessary.
+                fallback = False
+                if reentry or not waiting or cron == "live" or bg == "live":
+                    block = False
+                elif bg == "empty":
+                    block = True
+                else:
+                    fallback = True
+                    block = not legacy
+                with mock.patch.object(babysat, "will_wake", return_value=legacy) as read:
+                    actual = babysat.hook(io.StringIO(json.dumps(event)))
+                self.assertEqual(actual is not None, block)
+                self.assertEqual(read.call_count, int(fallback))
+                if block:
+                    self.assertEqual(json.loads(actual)["decision"], "block")
+
     def test_broken_input_never_blocks(self):
         for text in ("", "[]", "{}", '{"last_assistant_message": "The job is still running."}',
                      '{"last_assistant_message": "The job is still running.", "transcript_path": "/none"}'):
